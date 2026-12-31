@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod cache;
+pub mod events;
 pub mod history;
 pub mod history_cache;
 mod history_retention;
@@ -9,13 +10,16 @@ pub mod session;
 pub mod settings;
 pub mod view;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size};
+pub use ctmux_proto::{
+  BorrowTimeout, DEFAULT_PRESENTATION_WINDOW_BYTES, DeliveryMode, HistoryCompression, InputControl,
+  InputDecision, InputOutcome, InputRequest,
+};
 use ctmux_proto::{
   ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, LeaseStatus, ResizeDirection,
   ServerMessage, SessionInfo, ShellState, TerminalCheckpoint, TerminalHistoryManifest,
   TerminalHistoryRow, TerminalHistorySnapshot, TerminalSize, read_frame,
   supports_incremental_history, write_frame,
 };
-pub use ctmux_proto::{DEFAULT_PRESENTATION_WINDOW_BYTES, DeliveryMode};
 pub use metrics::AttachmentStatistics;
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};
@@ -29,6 +33,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 const DETACH_BYTE: u8 = 0x1d;
+const KEEP_INPUT_BYTE: u8 = 0x07; // Ctrl-G, only while a request or loan is active.
 const HISTORY_CACHE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 // `ctmux_vt_state` is an initialization stream, not an idempotent patch. The
 // raw terminal presenter therefore starts every restore from a defined state.
@@ -178,7 +183,7 @@ pub struct HandshakeInfo {
   pub attachment_liveness: AttachmentLiveness,
 }
 
-/// Optional automatic lease recovery for an interactive attachment.
+/// History transfer and automatic lease recovery for an interactive attachment.
 ///
 /// This is a fallback after a reconnect token expires and the client must open
 /// a new attachment while a stale attachment still owns a lease. The client
@@ -186,6 +191,8 @@ pub struct HandshakeInfo {
 /// another logical attachment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InteractiveAttachOptions {
+  /// Permit extra compression on remote history transfers when negotiated.
+  pub history_compression: HistoryCompression,
   pub reacquire_input_lease: bool,
   pub reacquire_layout_lease: bool,
   /// Apply the current local terminal size once after a later layout lease
@@ -226,6 +233,9 @@ pub struct AttachExit {
 /// without taking responsibility for protocol liveness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentControllerOptions {
+  /// Allow extra compression on full and incremental history page requests.
+  /// The default still uses compact rows under contract 1.5.30 and later.
+  pub history_compression: HistoryCompression,
   /// Whether the presentation layer can faithfully render the attached PTY
   /// grid before it receives a checkpoint.
   ///
@@ -258,6 +268,7 @@ pub struct AttachmentControllerOptions {
 impl Default for AttachmentControllerOptions {
   fn default() -> Self {
     Self {
+      history_compression: HistoryCompression::None,
       renderer_starts_compatible: true,
       reacquire_input_lease: false,
       reacquire_layout_lease: false,
@@ -515,6 +526,8 @@ impl AttachmentState {
 enum AttachmentCommand {
   Input {
     data: Vec<u8>,
+    revision: u64,
+    terminal_reply: bool,
   },
   SetDeliveryMode {
     mode: DeliveryMode,
@@ -547,6 +560,14 @@ enum AttachmentCommand {
   },
   AcquireLease {
     lease: LeaseKind,
+  },
+  RequestInput {
+    request: InputRequest,
+    expected_revision: u64,
+  },
+  RespondInput {
+    request_id: u64,
+    decision: InputDecision,
   },
   ReleaseLease {
     lease: LeaseKind,
@@ -591,6 +612,10 @@ struct TrackedPresentation {
 pub enum AttachmentCommandError {
   #[error("this attachment does not own the input lease")]
   InputLeaseRequired,
+  #[error("input borrowing and handoff decisions require ctmux contract 1.5.35")]
+  InputHandoffUnavailable,
+  #[error("input borrowing requires a positive timeout")]
+  InvalidBorrowTimeout,
   #[error("this attachment does not own the PTY layout lease")]
   LayoutLeaseRequired,
   #[error("checkpoint recovery requires ctmux contract 1.1.14")]
@@ -645,10 +670,53 @@ impl AttachmentControl {
   /// Returns an error when input is not currently owned or the controller has
   /// already stopped.
   pub async fn input(&self, data: Vec<u8>) -> Result<(), AttachmentCommandError> {
-    if !self.state.lease_status(LeaseKind::Input).owned_by_client {
+    self.queue_input(data, None, false).await
+  }
+
+  /// Send a terminal-generated query reply without vetoing an input request
+  /// or extending a borrower's idle timeout.
+  ///
+  /// # Errors
+  /// Returns the same errors as [`Self::input`].
+  pub async fn terminal_reply(&self, data: Vec<u8>) -> Result<(), AttachmentCommandError> {
+    self.queue_input(data, None, true).await
+  }
+
+  /// Keep a renderer queue bound to the input turn it observed.
+  ///
+  /// # Errors
+  /// Rejects stale input, loss of ownership and a closed command channel.
+  pub async fn input_for_lease(
+    &self,
+    data: Vec<u8>,
+    revision: u64,
+    terminal_reply: bool,
+  ) -> Result<(), AttachmentCommandError> {
+    self.queue_input(data, Some(revision), terminal_reply).await
+  }
+
+  async fn queue_input(
+    &self,
+    data: Vec<u8>,
+    expected: Option<u64>,
+    terminal_reply: bool,
+  ) -> Result<(), AttachmentCommandError> {
+    let status = self.state.lease_status(LeaseKind::Input);
+    let revision = if self.supports_input_handoff() {
+      status.input_revision()
+    } else {
+      0
+    };
+    if !status.owned_by_client || expected.is_some_and(|value| value != revision) {
       return Err(AttachmentCommandError::InputLeaseRequired);
     }
-    self.send(AttachmentCommand::Input { data }).await
+    self
+      .send(AttachmentCommand::Input {
+        data,
+        revision,
+        terminal_reply: terminal_reply && self.supports_input_handoff(),
+      })
+      .await
   }
 
   /// Selects delivery for this attachment. Older contracts keep streaming raw
@@ -860,6 +928,73 @@ impl AttachmentControl {
   /// Returns an error when the controller has already stopped.
   pub async fn request_lease(&self, lease: LeaseKind) -> Result<(), AttachmentCommandError> {
     self.send(AttachmentCommand::AcquireLease { lease }).await
+  }
+
+  /// Whether this connection can negotiate input with another writer.
+  #[must_use]
+  pub fn supports_input_handoff(&self) -> bool {
+    ctmux_proto::supports_input_handoff(self.protocol_version)
+  }
+
+  /// Explicitly request permanent ownership, or reclaim input lent by this
+  /// attachment. Earlier contracts can still acquire a free input lease.
+  /// Wait for an owned [`AttachmentEvent::LeaseStatus`] before writing.
+  ///
+  /// # Errors
+  /// Returns an error if the controller has stopped.
+  pub async fn acquire_input(&self) -> Result<(), AttachmentCommandError> {
+    self.request_input(InputRequest::Acquire).await
+  }
+
+  /// Request temporary input. The timeout starts at grant. Release early
+  /// with [`Self::release_lease`] and [`LeaseKind::Input`].
+  ///
+  /// # Errors
+  /// Rejects zero timeouts, unsupported connections and a stopped controller.
+  pub async fn borrow_input(&self, timeout: BorrowTimeout) -> Result<(), AttachmentCommandError> {
+    self.request_input(InputRequest::Borrow { timeout }).await
+  }
+
+  async fn request_input(&self, request: InputRequest) -> Result<(), AttachmentCommandError> {
+    if !self.supports_input_handoff() {
+      return match request {
+        InputRequest::Acquire => self.request_lease(LeaseKind::Input).await,
+        InputRequest::Borrow { .. } => Err(AttachmentCommandError::InputHandoffUnavailable),
+      };
+    }
+    if let InputRequest::Borrow { timeout } = request
+      && timeout.milliseconds() == 0
+    {
+      return Err(AttachmentCommandError::InvalidBorrowTimeout);
+    }
+    let expected_revision = self.state.lease_status(LeaseKind::Input).input_revision();
+    self
+      .send(AttachmentCommand::RequestInput {
+        request,
+        expected_revision,
+      })
+      .await
+  }
+
+  /// Allow or decline as the current writer, or cancel as the requester.
+  /// The daemon checks the pending ID and caller's role under the input lock.
+  ///
+  /// # Errors
+  /// Rejects unsupported connections and a stopped controller.
+  pub async fn respond_input(
+    &self,
+    request_id: u64,
+    decision: InputDecision,
+  ) -> Result<(), AttachmentCommandError> {
+    if !self.supports_input_handoff() {
+      return Err(AttachmentCommandError::InputHandoffUnavailable);
+    }
+    self
+      .send(AttachmentCommand::RespondInput {
+        request_id,
+        decision,
+      })
+      .await
   }
 
   /// Releases this attachment's input or layout lease.
@@ -1149,7 +1284,19 @@ pub async fn request<S>(
 where
   S: AsyncRead + AsyncWrite + Unpin,
 {
-  handshake(&mut stream, identity).await?;
+  // A one-shot write may contain sensitive input. Check compatibility here
+  // so raw request callers have the same protection as the typed client.
+  if matches!(&message, ClientMessage::SendPane { data, .. } if !data.is_valid()) {
+    return Err(ClientError::InvalidPaneInput);
+  }
+  let negotiated = handshake(&mut stream, identity).await?;
+  if matches!(message, ClientMessage::SendPane { .. })
+    && !ctmux_proto::supports_pane_send(negotiated.protocol_version)
+  {
+    return Err(ClientError::UnsupportedPaneSend(
+      negotiated.protocol_version,
+    ));
+  }
   write_frame(&mut stream, &message).await?;
   read_response(&mut stream).await
 }
@@ -1501,6 +1648,7 @@ impl<S> AttachmentController<S> {
       Arc::clone(&peer_activity),
       self.state.metrics.clone(),
       self.protocol_version,
+      self.options.history_compression,
       &state_delivery_requested,
     );
     let peer_silence = wait_for_peer_silence(peer_activity, self.liveness.peer_timeout);
@@ -2021,7 +2169,7 @@ impl<S> AttachmentController<S> {
         Err(error) => return Err(error),
       }
     }
-    self.queue_history_request(Some(transfer.request()));
+    self.queue_history_request(Some(transfer.request(self.options.history_compression)));
     self.history_transfer = Some(transfer);
     Ok(())
   }
@@ -2713,7 +2861,20 @@ where
   W: AsyncWrite + Unpin,
 {
   let message = match command {
-    AttachmentCommand::Input { data } => ClientMessage::Input { data },
+    AttachmentCommand::Input {
+      data,
+      revision: 0,
+      terminal_reply: false,
+    } => ClientMessage::Input { data },
+    AttachmentCommand::Input {
+      data,
+      revision,
+      terminal_reply,
+    } => ClientMessage::InputForLease {
+      data,
+      revision,
+      terminal_reply,
+    },
     AttachmentCommand::SetDeliveryMode { mode } => {
       if mode == DeliveryMode::State {
         state_delivery_requested.store(true, Ordering::Release);
@@ -2759,6 +2920,20 @@ where
       request_id,
     },
     AttachmentCommand::AcquireLease { lease } => ClientMessage::AcquireLease { lease },
+    AttachmentCommand::RequestInput {
+      request,
+      expected_revision,
+    } => ClientMessage::RequestInput {
+      request,
+      expected_revision,
+    },
+    AttachmentCommand::RespondInput {
+      request_id,
+      decision,
+    } => ClientMessage::RespondInput {
+      request_id,
+      decision,
+    },
     AttachmentCommand::ReleaseLease { lease } => ClientMessage::ReleaseLease { lease },
     AttachmentCommand::RequestCheckpoint => ClientMessage::RequestCheckpoint,
     AttachmentCommand::Detach => unreachable!("detach exits before command conversion"),
@@ -2827,13 +3002,17 @@ async fn read_server_messages<R>(
   peer_activity: Arc<Mutex<Instant>>,
   metrics: metrics::Metrics,
   protocol_version: ctl_core::protocol::ProtocolVersion,
+  history_compression: HistoryCompression,
   state_delivery_requested: &AtomicBool,
 ) where
   R: AsyncRead + Unpin,
 {
   let mut reader = FrameReader::new(reader);
   loop {
-    let message = match reader.read_server_frame(protocol_version).await {
+    let message = match reader
+      .read_server_frame_with_compression(protocol_version, history_compression)
+      .await
+    {
       Ok(Some(message)) => {
         if matches!(message, ServerMessage::ScreenDelta { .. })
           && (!ctmux_proto::supports_state_delivery(protocol_version)
@@ -2972,6 +3151,7 @@ where
   let _raw_mode = RawModeGuard::enable_if(interactive)?;
   let local_terminal_size = current_terminal_size();
   let controller_options = AttachmentControllerOptions {
+    history_compression: options.history_compression,
     renderer_starts_compatible: terminal_grid_matches(
       &local_terminal_size,
       &attached.session.terminal_size,
@@ -3107,6 +3287,7 @@ fn report_attachment(attached: &AttachedSession) {
     };
     eprintln!("ctmux: view-only attachment ({reason})");
   }
+  report_interactive_handoff(&attached.input_lease);
   if !attached.layout_lease.owned_by_client && attached.layout_lease.held {
     eprintln!("ctmux: another attachment owns PTY layout");
   }
@@ -3116,8 +3297,59 @@ fn report_attachment(attached: &AttachedSession) {
   );
 }
 
+fn report_interactive_handoff(status: &LeaseStatus) {
+  let Some(state) = &status.input_control else {
+    return;
+  };
+  if let Some(pending) = &state.pending
+    && status.owned_by_client
+  {
+    let action = match pending.request {
+      InputRequest::Acquire => "acquire",
+      InputRequest::Borrow { .. } => "borrow",
+    };
+    eprintln!(
+      "\r\n[{} requests to {action} input in {}s. Type or press Ctrl-G to decline.]",
+      pending.requester,
+      pending.remaining_ms.div_ceil(1000)
+    );
+  } else if state
+    .borrowed
+    .as_ref()
+    .is_some_and(|loan| loan.lent_by_client)
+  {
+    eprintln!("\r\n[input lent. Press Ctrl-G to reclaim.]");
+  }
+}
+
+async fn keep_interactive_input(
+  control: &AttachmentControl,
+) -> Result<bool, AttachmentCommandError> {
+  let status = control.state.lease_status(LeaseKind::Input);
+  if let Some(state) = &status.input_control {
+    if let Some(pending) = &state.pending
+      && status.owned_by_client
+    {
+      control
+        .respond_input(pending.request_id, InputDecision::Decline)
+        .await?;
+      return Ok(true);
+    }
+    if state
+      .borrowed
+      .as_ref()
+      .is_some_and(|loan| loan.lent_by_client)
+    {
+      control.acquire_input().await?;
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
 async fn forward_interactive_input(control: AttachmentControl) -> Result<(), ClientError> {
   let mut stdin = tokio::io::stdin();
+  let interactive = io::stdin().is_terminal();
   let mut buffer = vec![0_u8; 4096];
   let mut reported_view_only = false;
 
@@ -3127,6 +3359,9 @@ async fn forward_interactive_input(control: AttachmentControl) -> Result<(), Cli
       return detach_interactive(&control).await;
     }
     let input = &buffer[..bytes_read];
+    if interactive && input == [KEEP_INPUT_BYTE] && keep_interactive_input(&control).await? {
+      continue;
+    }
     if let Some(detach_at) = input.iter().position(|byte| *byte == DETACH_BYTE) {
       if detach_at > 0 {
         submit_interactive_input(
@@ -3231,6 +3466,9 @@ async fn present_interactive_events(
           "available"
         };
         eprintln!("\r\n[{} lease is {owner}]", lease_name(lease));
+        if lease == LeaseKind::Input {
+          report_interactive_handoff(&status);
+        }
       }
       AttachmentEvent::ShellStateChanged { .. }
       | AttachmentEvent::ViewChanged { .. }
@@ -3306,6 +3544,30 @@ pub enum ClientError {
   Io(#[from] io::Error),
   #[error("daemon closed the connection before responding")]
   UnexpectedEof,
+  #[error("pane edits require ctmux 1.5.32, daemon negotiated {0}")]
+  UnsupportedPaneEdit(ctl_core::protocol::ProtocolVersion),
+  #[error("pane input requires ctmux 1.5.34, daemon negotiated {0}")]
+  UnsupportedPaneSend(ctl_core::protocol::ProtocolVersion),
+  #[error(
+    "pane input must contain 1 to {} UTF-8 bytes",
+    ctmux_proto::MAX_PANE_INPUT_BYTES
+  )]
+  InvalidPaneInput,
+  #[error("pane input acknowledgement did not match the request")]
+  InvalidPaneReceipt,
+  #[error("pane capture requires ctmux 1.5.33, daemon negotiated {0}")]
+  UnsupportedPaneCapture(ctl_core::protocol::ProtocolVersion),
+  #[error(
+    "capture lines must be between 1 and {}",
+    ctmux_proto::MAX_CAPTURE_LINES
+  )]
+  InvalidCaptureLimit,
+  #[error("invalid pane capture response")]
+  InvalidPaneCapture,
+  #[error("event subscriptions require ctmux 1.5.31, daemon negotiated {0}")]
+  UnsupportedEvents(ctl_core::protocol::ProtocolVersion),
+  #[error("invalid event stream data or sequence")]
+  InvalidEventStream,
   #[error(
     "server announced invalid attachment liveness settings: heartbeat {heartbeat_interval_ms}ms, timeout {attachment_liveness_timeout_ms}ms"
   )]
@@ -3516,6 +3778,232 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn legacy_input_is_passive_and_borrow_never_becomes_acquire() {
+    let (client, mut peer) = tokio::io::duplex(4096);
+    let mut attached = attached_session(0, None, ShellState::default());
+    attached.handshake_info.protocol_version = ctmux_proto::CONTRACT_V1_5_34;
+    attached.input_lease = LeaseStatus {
+      held: true,
+      owned_by_client: true,
+      input_control: None,
+    };
+    let (controller, control, _events) =
+      AttachmentController::new(client, &attached, controller_options()).unwrap();
+    let runner = tokio::spawn(controller.run());
+    assert!(!control.supports_input_handoff());
+    assert_eq!(
+      control.borrow_input(BorrowTimeout::IdleMs(100)).await,
+      Err(AttachmentCommandError::InputHandoffUnavailable)
+    );
+    assert_eq!(
+      control.respond_input(1, InputDecision::Allow).await,
+      Err(AttachmentCommandError::InputHandoffUnavailable)
+    );
+    control.acquire_input().await.unwrap();
+    assert_eq!(
+      next_client_message(&mut peer).await,
+      ClientMessage::AcquireLease {
+        lease: LeaseKind::Input
+      }
+    );
+    control.terminal_reply(vec![7]).await.unwrap();
+    assert_eq!(
+      next_client_message(&mut peer).await,
+      ClientMessage::Input { data: vec![7] }
+    );
+    write_frame(&mut peer, &ServerMessage::Detached)
+      .await
+      .unwrap();
+    assert_eq!(
+      runner.await.unwrap().unwrap().reason,
+      AttachExitReason::Detached
+    );
+  }
+
+  async fn send_input_status(
+    peer: &mut tokio::io::DuplexStream,
+    events: &mut AttachmentEvents,
+    status: &LeaseStatus,
+    notification: bool,
+  ) {
+    write_frame(
+      peer,
+      &ServerMessage::LeaseStatus {
+        lease: LeaseKind::Input,
+        status: status.clone(),
+        notification,
+      },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+      next_attachment_event(events).await,
+      AttachmentEvent::LeaseStatus {
+        lease: LeaseKind::Input,
+        status: status.clone(),
+        notification,
+      }
+    );
+  }
+
+  #[tokio::test]
+  async fn raw_keep_key_only_declines_an_incoming_request_or_reclaims_a_loan() {
+    let (client, mut peer) = tokio::io::duplex(4096);
+    let mut attached = attached_session(0, None, ShellState::default());
+    attached.input_lease = LeaseStatus {
+      held: true,
+      owned_by_client: true,
+      input_control: None,
+    };
+    let (controller, control, mut events) =
+      AttachmentController::new(client, &attached, controller_options()).unwrap();
+    let runner = tokio::spawn(controller.run());
+    assert!(!keep_interactive_input(&control).await.unwrap());
+    let timeout = BorrowTimeout::IdleMs(1000);
+    let mut status = attached.input_lease;
+    status.input_control = Some(Box::new(InputControl {
+      pending: Some(ctmux_proto::PendingInput {
+        request_id: 12,
+        request: InputRequest::Borrow { timeout },
+        by_client: false,
+        requester: "agent".into(),
+        remaining_ms: 4000,
+      }),
+      ..Default::default()
+    }));
+    send_input_status(&mut peer, &mut events, &status, true).await;
+    assert!(keep_interactive_input(&control).await.unwrap());
+    assert_eq!(
+      next_client_message(&mut peer).await,
+      ClientMessage::RespondInput {
+        request_id: 12,
+        decision: InputDecision::Decline
+      }
+    );
+    status.owned_by_client = false;
+    status.input_control = Some(Box::new(InputControl {
+      revision: 15,
+      borrowed: Some(ctmux_proto::BorrowedInput {
+        timeout,
+        lent_by_client: true,
+        remaining_ms: 1000,
+      }),
+      ..Default::default()
+    }));
+    send_input_status(&mut peer, &mut events, &status, true).await;
+    assert!(keep_interactive_input(&control).await.unwrap());
+    assert_eq!(
+      next_client_message(&mut peer).await,
+      ClientMessage::RequestInput {
+        request: InputRequest::Acquire,
+        expected_revision: 15
+      }
+    );
+    write_frame(&mut peer, &ServerMessage::Detached)
+      .await
+      .unwrap();
+    assert_eq!(
+      runner.await.unwrap().unwrap().reason,
+      AttachExitReason::Detached
+    );
+  }
+
+  #[tokio::test]
+  async fn agent_input_waits_for_notified_grant_and_tags_the_writer_revision() {
+    let (client, mut peer) = tokio::io::duplex(4096);
+    let mut attached = attached_session(0, None, ShellState::default());
+    attached.input_lease.held = true;
+    let (controller, control, mut events) =
+      AttachmentController::new(client, &attached, controller_options()).unwrap();
+    let runner = tokio::spawn(controller.run());
+    assert!(control.supports_input_handoff());
+    for timeout in [BorrowTimeout::IdleMs(0), BorrowTimeout::DurationMs(0)] {
+      assert_eq!(
+        control.borrow_input(timeout).await,
+        Err(AttachmentCommandError::InvalidBorrowTimeout)
+      );
+    }
+    let timeout = BorrowTimeout::DurationMs(12000);
+    control.borrow_input(timeout).await.unwrap();
+    let request = InputRequest::Borrow { timeout };
+    assert_eq!(
+      next_client_message(&mut peer).await,
+      ClientMessage::RequestInput {
+        request,
+        expected_revision: 0
+      }
+    );
+    let pending = ctmux_proto::PendingInput {
+      request_id: 1,
+      requester: "agent".into(),
+      request,
+      by_client: true,
+      remaining_ms: 5000,
+    };
+    let status = LeaseStatus {
+      held: true,
+      owned_by_client: false,
+      input_control: Some(Box::new(InputControl {
+        pending: Some(pending),
+        ..Default::default()
+      })),
+    };
+    send_input_status(&mut peer, &mut events, &status, false).await;
+    assert_eq!(
+      control.input(vec![1]).await,
+      Err(AttachmentCommandError::InputLeaseRequired)
+    );
+    let status = LeaseStatus {
+      held: true,
+      owned_by_client: true,
+      input_control: Some(Box::new(InputControl {
+        revision: 2,
+        borrowed: Some(ctmux_proto::BorrowedInput {
+          timeout,
+          lent_by_client: false,
+          remaining_ms: 12000,
+        }),
+        ..Default::default()
+      })),
+    };
+    send_input_status(&mut peer, &mut events, &status, true).await;
+    assert_eq!(control.state().leases().input, status);
+    assert_eq!(
+      control.input_for_lease(vec![1], 0, false).await,
+      Err(AttachmentCommandError::InputLeaseRequired)
+    );
+    for terminal_reply in [true, false] {
+      if terminal_reply {
+        control.terminal_reply(vec![2]).await.unwrap();
+      } else {
+        control.input(vec![2]).await.unwrap();
+      }
+      assert_eq!(
+        next_client_message(&mut peer).await,
+        ClientMessage::InputForLease {
+          data: vec![2],
+          revision: 2,
+          terminal_reply
+        }
+      );
+    }
+    control.release_lease(LeaseKind::Input).await.unwrap();
+    assert_eq!(
+      next_client_message(&mut peer).await,
+      ClientMessage::ReleaseLease {
+        lease: LeaseKind::Input
+      }
+    );
+    write_frame(&mut peer, &ServerMessage::Detached)
+      .await
+      .unwrap();
+    assert_eq!(
+      runner.await.unwrap().unwrap().reason,
+      AttachExitReason::Detached
+    );
+  }
+
+  #[tokio::test]
   async fn view_zoom_is_gated_by_contract_and_layout_ownership() {
     for contract in [ctmux_proto::CONTRACT_V1_0_13, ctmux_proto::CONTRACT_V1_1_14] {
       let (client, mut peer) = tokio::io::duplex(4096);
@@ -3524,6 +4012,7 @@ mod tests {
       attached.layout_lease = LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       };
       let (_controller, control, _events) =
         AttachmentController::new(client, &attached, controller_options()).unwrap();
@@ -3559,6 +4048,7 @@ mod tests {
     attached.layout_lease = LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     let (controller, control, mut events) =
       AttachmentController::new(client, &attached, controller_options()).unwrap();
@@ -3640,6 +4130,7 @@ mod tests {
       attached.layout_lease = LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       };
       let (_controller, control, _events) =
         AttachmentController::new(client, &attached, controller_options()).unwrap();
@@ -3740,7 +4231,7 @@ mod tests {
         let (client, mut peer) = tokio::io::duplex(4096);
         let mut attached = attached_session(0, None, ShellState::default());
         attached.handshake_info.protocol_version = contract;
-        attached.layout_lease = LeaseStatus { held: true, owned_by_client: true };
+        attached.layout_lease = LeaseStatus { held: true, owned_by_client: true, input_control: None };
         attached.input_lease = attached.layout_lease.clone();
         let (controller, control, _events) = AttachmentController::new(client, &attached, controller_options()).unwrap();
         let runner = tokio::spawn(controller.run());
@@ -3772,6 +4263,7 @@ mod tests {
       attached.layout_lease = LeaseStatus {
         held,
         owned_by_client: false,
+        input_control: None,
       };
       let (_controller, control, _events) =
         AttachmentController::new(client, &attached, controller_options()).unwrap();
@@ -3802,7 +4294,7 @@ mod tests {
     tokio::time::timeout(Duration::from_secs(3), async {
       let (client, mut peer) = tokio::io::duplex(4096);
       let mut attached = attached_session(0, None, ShellState::default());
-      attached.layout_lease = LeaseStatus { held: true, owned_by_client: true };
+      attached.layout_lease = LeaseStatus { held: true, owned_by_client: true, input_control: None };
       attached.input_lease = attached.layout_lease.clone();
       let (controller, control, mut events) = AttachmentController::new(client, &attached, AttachmentControllerOptions { event_queue_capacity: 1, ..controller_options() }).unwrap();
       let runner = tokio::spawn(controller.run());
@@ -3839,7 +4331,7 @@ mod tests {
     tokio::time::timeout(Duration::from_secs(3), async {
       let (client, mut peer) = tokio::io::duplex(4096);
       let mut attached = attached_session(0, None, ShellState::default());
-      attached.layout_lease = LeaseStatus { held: true, owned_by_client: true };
+      attached.layout_lease = LeaseStatus { held: true, owned_by_client: true, input_control: None };
       let (controller, control, mut events) = AttachmentController::new(client, &attached, controller_options()).unwrap();
       let runner = tokio::spawn(controller.run());
       for (request_id, code) in [("stale", ErrorCode::InvalidRequest), ("lease-lost", ErrorCode::LayoutLeaseRequired)] {
@@ -3883,6 +4375,7 @@ mod tests {
       attached.layout_lease = LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       };
       attached.liveness.heartbeat_interval = Duration::from_millis(10);
       let (controller, control, mut events) =
@@ -3980,6 +4473,7 @@ mod tests {
     attached.layout_lease = LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     let (controller, control, mut events) =
       AttachmentController::new(client, &attached, controller_options()).unwrap();
@@ -4047,6 +4541,7 @@ mod tests {
       let status = LeaseStatus {
         held: !notification,
         owned_by_client: !notification,
+        input_control: None,
       };
       write_frame(
         &mut daemon,
@@ -4089,6 +4584,7 @@ mod tests {
     attached.layout_lease = LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     let (controller, control, mut events) =
       AttachmentController::new(client, &attached, controller_options()).unwrap();
@@ -4278,6 +4774,7 @@ mod tests {
     attached.input_lease = LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     let options = AttachmentControllerOptions {
       event_queue_capacity: 1,
@@ -4336,6 +4833,7 @@ mod tests {
     attached.input_lease = LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     attached.liveness = AttachmentLiveness {
       heartbeat_interval: Duration::from_millis(10),
@@ -4426,10 +4924,12 @@ mod tests {
           input_lease: LeaseStatus {
             held: true,
             owned_by_client: true,
+            input_control: None,
           },
           layout_lease: LeaseStatus {
             held: false,
             owned_by_client: false,
+            input_control: None,
           },
           shell_state: server_shell_state,
         },
@@ -5349,6 +5849,105 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn remote_history_negotiates_compression_for_full_and_incremental_pages() {
+    use ctmux_proto::{
+      CONTRACT_V1_5_29, CONTRACT_V1_5_30, write_sized_server_frame_with_compression,
+    };
+
+    for version in [CONTRACT_V1_5_29, CONTRACT_V1_5_30] {
+      let row = TerminalHistoryRow {
+        text: "界  ".repeat(24),
+        wrapped: false,
+        styles: Vec::new(),
+      };
+      let mut rows = vec![row.clone(); 12];
+      let (mut attached, initial) = paged_attachment(5, "initial", &rows);
+      attached.handshake_info.protocol_version = version;
+      let initial_hash = attached
+        .history_manifest
+        .as_ref()
+        .unwrap()
+        .content_hash
+        .clone();
+      let (client, mut daemon) = tokio::io::duplex(8192);
+      let options = AttachmentControllerOptions {
+        history_compression: HistoryCompression::Zstd,
+        ..controller_options()
+      };
+      let (controller, control, mut events) =
+        AttachmentController::new(client, &attached, options).unwrap();
+      let runner = tokio::spawn(controller.run());
+      assert!(matches!(
+        next_attachment_event(&mut events).await,
+        AttachmentEvent::Checkpoint { .. }
+      ));
+      control.acknowledge_checkpoint(5).await.unwrap();
+      assert_eq!(
+        next_client_message(&mut daemon).await,
+        ClientMessage::PresentationApplied { sequence: 5 }
+      );
+
+      let initial_size = initial.len();
+      let mut page = initial;
+      let mut hash = initial_hash.clone();
+      for id in ["initial", "appended"] {
+        let delta = id == "appended";
+        if delta {
+          rows.extend(vec![row.clone(); 12]);
+          let (next_hash, bytes) = offer_history_checkpoint(
+            &mut daemon,
+            &control,
+            &mut events,
+            id,
+            &rows,
+            Some((&initial_hash, initial_size)),
+          )
+          .await;
+          hash = next_hash;
+          page = bytes[initial_size..].to_vec();
+        }
+        let request = next_client_message(&mut daemon).await;
+        let compression = if version == CONTRACT_V1_5_30 {
+          assert_eq!(
+            request,
+            ClientMessage::HistoryZstdRequest {
+              snapshot_id: id.into(),
+              baseline_hash: delta.then(|| initial_hash.clone()),
+              offset: 0,
+              max_bytes: 65_536,
+            }
+          );
+          HistoryCompression::Zstd
+        } else {
+          assert!(matches!(
+            (delta, request),
+            (false, ClientMessage::HistoryRequest { .. })
+              | (true, ClientMessage::HistoryDeltaRequest { .. })
+          ));
+          HistoryCompression::None
+        };
+        let sent = write_sized_server_frame_with_compression(
+          &mut daemon,
+          &ServerMessage::HistoryPage {
+            snapshot_id: id.into(),
+            offset: 0,
+            data: page.clone(),
+            next_offset: None,
+          },
+          version,
+          compression,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent < page.len() / 2, version == CONTRACT_V1_5_30);
+        expect_received_history(&mut daemon, &mut events, id, &hash, &rows).await;
+      }
+      drop(daemon);
+      runner.await.unwrap().unwrap();
+    }
+  }
+
+  #[tokio::test]
   async fn incremental_history_retains_verified_baselines_and_falls_back_to_full_pages() {
     let mut rows = vec![TerminalHistoryRow {
       styles: vec![ctmux_proto::TerminalHistoryStyleSpan {
@@ -5922,6 +6521,7 @@ mod tests {
       attached.input_lease = LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       };
       attached.liveness = AttachmentLiveness {
         heartbeat_interval: Duration::from_millis(10),
@@ -5956,6 +6556,7 @@ mod tests {
     attached.input_lease = LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     attached.liveness = AttachmentLiveness {
       heartbeat_interval: Duration::from_millis(10),
@@ -6139,10 +6740,12 @@ mod tests {
       input_lease: LeaseStatus {
         held: false,
         owned_by_client: false,
+        input_control: None,
       },
       layout_lease: LeaseStatus {
         held: false,
         owned_by_client: false,
+        input_control: None,
       },
       shell_state_cache: ShellStateCache::new(shell_state.clone()),
       shell_state,

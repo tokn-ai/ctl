@@ -1,25 +1,48 @@
 use ctl_core::protocol::{ProtocolOffer, ProtocolVersion};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+mod capture;
+mod events;
+pub use capture::{CaptureBuffer, MAX_CAPTURE_BYTES, MAX_CAPTURE_LINES, PaneCapture};
 mod frame_type;
+pub use events::{
+  EventFrame, EventScope, EventTopic, StatusRemoval, SubscriptionEvent, TerminalPresence,
+  TerminalRemoval,
+};
 mod history_style;
+mod input;
+pub use input::{
+  BorrowTimeout, BorrowedInput, INPUT_VETO_MS, InputControl, InputDecision, InputOutcome,
+  InputRequest, PendingInput,
+};
 mod layout;
+mod panes;
+pub use panes::{
+  FloatBounds, FloatingPane, PaneAction, PaneEdit, PaneGuard, PaneReceipt, PaneSide, PaneUndo,
+};
+mod program_status;
 mod screen_delta;
+mod send;
+pub use send::{MAX_PANE_INPUT_BYTES, PaneInput, PaneSent};
 mod server_frame;
 pub use frame_type::{ClientFrameType, ServerFrameType};
 pub use history_style::{
   TerminalColor, TerminalHistoryStyleSpan, TerminalStyle, validate_history_row,
 };
+pub use program_status::{BlockReason, ProgramState, ProgramStatus, ProgramStatusRecord};
 pub use screen_delta::{
   DeliveryMode, PaintEnd, screen_glyph, screen_paint, valid_screen_delta,
   valid_screen_delta_for_grid,
 };
-pub use server_frame::{write_server_frame, write_sized_server_frame};
+pub use server_frame::{
+  HistoryCompression, write_server_frame, write_sized_server_frame,
+  write_sized_server_frame_with_compression,
+};
 use std::io;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Internal protocol build; incrementing this does not publish a new contract.
-pub const PROTOCOL_BUILD: u16 = 28;
+pub const PROTOCOL_BUILD: u16 = 35;
 /// First published wire contract. Keep this identity immutable.
 pub const CONTRACT_V1_0_13: ProtocolVersion = ProtocolVersion::new(1, 0, 13);
 /// Published compatible addition: paged history and checkpoint recovery.
@@ -52,7 +75,21 @@ pub const CONTRACT_V1_4_26: ProtocolVersion = ProtocolVersion::new(1, 4, 26);
 pub const CONTRACT_V1_4_27: ProtocolVersion = ProtocolVersion::new(1, 4, 27);
 /// AVT-derived deltas with absolute addressing, styled text and single-column glyphs.
 pub const CONTRACT_V1_4_28: ProtocolVersion = ProtocolVersion::new(1, 4, 28);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_4_28;
+/// Per-terminal OSC 7501 program status in shell-state snapshots.
+pub const CONTRACT_V1_5_29: ProtocolVersion = ProtocolVersion::new(1, 5, 29);
+/// Compact and opt-in Zstandard history transfers with canonical JSONL offsets.
+pub const CONTRACT_V1_5_30: ProtocolVersion = ProtocolVersion::new(1, 5, 30);
+/// Read-only event subscriptions with scoped snapshots and ordered changes.
+pub const CONTRACT_V1_5_31: ProtocolVersion = ProtocolVersion::new(1, 5, 31);
+/// Atomic pane placement, shared floating and detached layers, and undoable close.
+pub const CONTRACT_V1_5_32: ProtocolVersion = ProtocolVersion::new(1, 5, 32);
+/// Bounded, read-only snapshots of a live terminal's rendered text.
+pub const CONTRACT_V1_5_33: ProtocolVersion = ProtocolVersion::new(1, 5, 33);
+/// One-shot PTY input addressed by stable terminal ID.
+pub const CONTRACT_V1_5_34: ProtocolVersion = ProtocolVersion::new(1, 5, 34);
+/// Negotiated input handoffs and timed borrowing.
+pub const CONTRACT_V1_5_35: ProtocolVersion = ProtocolVersion::new(1, 5, 35);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_5_35;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_13,
   CONTRACT_V1_1_14,
@@ -70,6 +107,13 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_4_26,
   CONTRACT_V1_4_27,
   CONTRACT_V1_4_28,
+  CONTRACT_V1_5_29,
+  CONTRACT_V1_5_30,
+  CONTRACT_V1_5_31,
+  CONTRACT_V1_5_32,
+  CONTRACT_V1_5_33,
+  CONTRACT_V1_5_34,
+  CONTRACT_V1_5_35,
 ];
 
 #[must_use]
@@ -90,6 +134,13 @@ pub const fn supports_view_zoom(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -110,6 +161,13 @@ pub const fn supports_pane_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -129,6 +187,13 @@ pub const fn supports_divider_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -148,6 +213,13 @@ pub const fn supports_layout_lease_notifications(version: ProtocolVersion) -> bo
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -166,6 +238,13 @@ pub const fn supports_extended_keys(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -183,6 +262,13 @@ pub const fn supports_pane_moves(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -199,6 +285,13 @@ pub const fn supports_session_rename(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -214,6 +307,13 @@ pub const fn supports_styled_history(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -228,6 +328,13 @@ pub const fn supports_session_statistics(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -241,13 +348,31 @@ pub const fn supports_client_presence(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
       | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
 const fn uses_binary_server_frames(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_4_24 | CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+    CONTRACT_V1_4_24
+      | CONTRACT_V1_4_25
+      | CONTRACT_V1_4_26
+      | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -255,7 +380,17 @@ const fn uses_binary_server_frames(version: ProtocolVersion) -> bool {
 pub const fn supports_session_archive(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+    CONTRACT_V1_4_25
+      | CONTRACT_V1_4_26
+      | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
@@ -263,18 +398,109 @@ pub const fn supports_session_archive(version: ProtocolVersion) -> bool {
 pub const fn supports_incremental_history(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+    CONTRACT_V1_4_26
+      | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
   )
 }
 
 #[must_use]
 pub const fn supports_state_delivery(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_4_27 | CONTRACT_V1_4_28)
+  matches!(
+    version,
+    CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
+  )
 }
 
 #[must_use]
 pub const fn supports_avt_deltas(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_4_28)
+  matches!(
+    version,
+    CONTRACT_V1_4_28
+      | CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
+  )
+}
+
+#[must_use]
+pub const fn supports_program_status(version: ProtocolVersion) -> bool {
+  matches!(
+    version,
+    CONTRACT_V1_5_29
+      | CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
+  )
+}
+
+#[must_use]
+pub const fn supports_compact_history(version: ProtocolVersion) -> bool {
+  matches!(
+    version,
+    CONTRACT_V1_5_30
+      | CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
+  )
+}
+
+#[must_use]
+pub const fn supports_event_subscriptions(version: ProtocolVersion) -> bool {
+  matches!(
+    version,
+    CONTRACT_V1_5_31 | CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+  )
+}
+
+#[must_use]
+pub const fn supports_pane_lifecycle(version: ProtocolVersion) -> bool {
+  matches!(
+    version,
+    CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+  )
+}
+
+#[must_use]
+pub const fn supports_pane_capture(version: ProtocolVersion) -> bool {
+  matches!(
+    version,
+    CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+  )
+}
+
+#[must_use]
+pub const fn supports_pane_send(version: ProtocolVersion) -> bool {
+  matches!(version, CONTRACT_V1_5_34 | CONTRACT_V1_5_35)
+}
+
+#[must_use]
+pub const fn supports_input_handoff(version: ProtocolVersion) -> bool {
+  matches!(version, CONTRACT_V1_5_35)
 }
 
 #[must_use]
@@ -372,6 +598,9 @@ pub enum LeaseKind {
 pub struct LeaseStatus {
   pub held: bool,
   pub owned_by_client: bool,
+  /// Input handoff state on connections negotiating 1.5.35 or later.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub input_control: Option<Box<InputControl>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -675,6 +904,10 @@ pub struct ShellState {
   #[serde(default)]
   pub running_command: Option<String>,
   pub tui_hint: TuiHint,
+  /// Live, untrusted OSC 7501 reports for this terminal. Absent on legacy
+  /// connections. Sharing avoids copying every message for each keystroke.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub program_status: Option<std::sync::Arc<ProgramStatus>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -870,7 +1103,7 @@ pub struct ViewInfo {
   pub session_id: String,
   pub revision: u64,
   pub canvas_size: TerminalSize,
-  /// Saved split geometry and complete membership, including hidden panes.
+  /// Placed panes in paint order, before zoom. Detached members have no geometry.
   pub panes: Vec<PaneGeometry>,
   /// One visible terminal expanded to the canvas without changing the layout.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -959,6 +1192,12 @@ pub struct PaneTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", from = "LegacyViewLayout")]
 pub enum ViewLayout {
+  /// Optional root wrapper. Floating panes are ordered back to front.
+  Layers {
+    tiled: Option<Box<ViewLayout>>,
+    floating: Vec<FloatingPane>,
+    detached: Vec<String>,
+  },
   Terminal {
     terminal_id: String,
   },
@@ -975,6 +1214,11 @@ pub enum ViewLayout {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum LegacyViewLayout {
+  Layers {
+    tiled: Option<Box<ViewLayout>>,
+    floating: Vec<FloatingPane>,
+    detached: Vec<String>,
+  },
   Terminal {
     terminal_id: String,
   },
@@ -992,6 +1236,15 @@ enum LegacyViewLayout {
 impl From<LegacyViewLayout> for ViewLayout {
   fn from(layout: LegacyViewLayout) -> Self {
     match layout {
+      LegacyViewLayout::Layers {
+        tiled,
+        floating,
+        detached,
+      } => Self::Layers {
+        tiled,
+        floating,
+        detached,
+      },
       LegacyViewLayout::Terminal { terminal_id } => Self::Terminal { terminal_id },
       LegacyViewLayout::Split {
         axis,
@@ -1082,6 +1335,10 @@ pub enum ClientMessage {
     target: PaneTarget,
     name: Option<String>,
   },
+  EditPane {
+    #[serde(flatten)]
+    edit: Box<PaneEdit>,
+  },
   PromoteTerminal {
     terminal_id: String,
     name: Option<String>,
@@ -1093,8 +1350,26 @@ pub enum ClientMessage {
   KillTerminal {
     terminal_id: String,
   },
-  /// Retrieves the latest shell-awareness state without creating an
-  /// attachment. Command-line visibility is subject to daemon policy.
+  SubscribeEvents {
+    scope: EventScope,
+    topics: Vec<EventTopic>,
+  },
+  /// A single explicit PTY write. This request never attaches or changes a lease.
+  SendPane {
+    terminal_id: String,
+    data: PaneInput,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    if_idle: bool,
+  },
+  /// Snapshot the active screen or a tail of retained rows without attaching.
+  CapturePane {
+    session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lines: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    join_wrapped: bool,
+  },
+  /// Retrieves the latest shell-awareness state without creating an attachment.
   GetShellState {
     session: String,
   },
@@ -1141,11 +1416,27 @@ pub enum ClientMessage {
   Input {
     data: Vec<u8>,
   },
+  /// Carries the ownership revision observed when the bytes were queued.
+  InputForLease {
+    revision: u64,
+    data: Vec<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    terminal_reply: bool,
+  },
   Resize {
     terminal_size: TerminalSize,
   },
   AcquireLease {
     lease: LeaseKind,
+  },
+  /// An explicit handoff. Passive attach and recovery never send this.
+  RequestInput {
+    request: InputRequest,
+    expected_revision: u64,
+  },
+  RespondInput {
+    request_id: u64,
+    decision: InputDecision,
   },
   ReleaseLease {
     lease: LeaseKind,
@@ -1178,6 +1469,14 @@ pub enum ClientMessage {
     offset: u64,
     max_bytes: u64,
   },
+  /// Allow Zstandard for this page. A baseline selects the delta literal stream.
+  HistoryZstdRequest {
+    snapshot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline_hash: Option<String>,
+    offset: u64,
+    max_bytes: u64,
+  },
   /// Confirms that the client verified the full history and can use it as a baseline.
   HistoryReceived {
     snapshot_id: String,
@@ -1203,6 +1502,7 @@ pub enum ErrorCode {
   SessionNotFound,
   AttachmentResumeRejected,
   InputLeaseRequired,
+  InputLeaseHeld,
   LayoutLeaseRequired,
   Internal,
 }
@@ -1235,6 +1535,19 @@ pub enum PaneMoveOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
+  PaneSent {
+    receipt: PaneSent,
+  },
+  PaneCaptured {
+    capture: PaneCapture,
+  },
+  PaneEdited {
+    receipt: PaneReceipt,
+  },
+  Event {
+    #[serde(flatten)]
+    frame: EventFrame,
+  },
   PaneMoveResult {
     request_id: String,
     outcome: PaneMoveOutcome,
@@ -1539,12 +1852,29 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
   }
 
   /// Reads a server message, preserving consumed bytes if the future is cancelled.
+  /// Use [`Self::read_server_frame_with_compression`] when requesting Zstandard.
   /// # Errors
   /// Returns errors for incomplete, oversized, or invalid frames. Callers should
   /// close the connection on an error.
   pub async fn read_server_frame(
     &mut self,
     version: ProtocolVersion,
+  ) -> Result<Option<ServerMessage>, CodecError> {
+    self
+      .read_server_frame_with_compression(version, HistoryCompression::None)
+      .await
+  }
+
+  /// Reads a server frame with the compression allowed for requested history.
+  /// Partial reads survive cancellation. Raw and compact pages remain valid
+  /// when Zstandard is enabled.
+  ///
+  /// # Errors
+  /// Returns errors for incomplete, oversized, invalid or unsolicited frames.
+  pub async fn read_server_frame_with_compression(
+    &mut self,
+    version: ProtocolVersion,
+    compression: HistoryCompression,
   ) -> Result<Option<ServerMessage>, CodecError> {
     if !uses_binary_server_frames(version) {
       return match self.read_frame().await? {
@@ -1557,7 +1887,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     self
       .read_payload()
       .await?
-      .map(|payload| server_frame::decode(payload, version))
+      .map(|payload| server_frame::decode(payload, version, compression))
       .transpose()
   }
 
@@ -1800,6 +2130,28 @@ mod tests {
   }
 
   #[test]
+  fn zstd_history_requests_select_the_full_or_literal_stream() {
+    for baseline_hash in [None, Some("a".repeat(64))] {
+      let request = ClientMessage::HistoryZstdRequest {
+        snapshot_id: "snapshot".into(),
+        baseline_hash: baseline_hash.clone(),
+        offset: 7,
+        max_bytes: 65_536,
+      };
+      let mut expected = serde_json::json!({
+        "type": "history_zstd_request", "snapshot_id": "snapshot",
+        "offset": 7, "max_bytes": 65_536
+      });
+      if let Some(hash) = baseline_hash {
+        expected["baseline_hash"] = hash.into();
+      }
+      assert_eq!(request.frame_type().name(), "history_zstd_request");
+      assert_eq!(serde_json::to_value(&request).unwrap(), expected);
+      assert_eq!(request, serde_json::from_value(expected).unwrap());
+    }
+  }
+
+  #[test]
   fn incremental_history_messages_have_stable_wire_fields() {
     let baseline_hash = "a".repeat(64);
     let content_hash = "b".repeat(64);
@@ -1908,6 +2260,7 @@ mod tests {
       running_command_redacted: false,
       running_command: None,
       tui_hint: TuiHint::Inline,
+      program_status: None,
     }
   }
 
@@ -1951,6 +2304,7 @@ mod tests {
       status: LeaseStatus {
         held: true,
         owned_by_client: false,
+        input_control: None,
       },
       notification: false,
     };
@@ -1967,6 +2321,7 @@ mod tests {
         status: LeaseStatus {
           held: true,
           owned_by_client: false,
+          input_control: None,
         },
         notification: false,
       }
@@ -1993,6 +2348,7 @@ mod tests {
       status: LeaseStatus {
         held: false,
         owned_by_client: false,
+        input_control: None,
       },
       notification: true,
     };
@@ -2158,9 +2514,9 @@ mod tests {
   }
 
   #[test]
-  fn state_delivery_registers_a_new_contract_and_keeps_older_versions() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 4, 28));
-    assert_eq!(PROTOCOL_BUILD, 28);
+  fn input_handoffs_retain_all_earlier_contracts() {
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 5, 35));
+    assert_eq!(PROTOCOL_BUILD, 35);
     assert_eq!(
       SUPPORTED_PROTOCOL_VERSIONS,
       &[
@@ -2180,8 +2536,51 @@ mod tests {
         CONTRACT_V1_4_26,
         CONTRACT_V1_4_27,
         CONTRACT_V1_4_28,
+        CONTRACT_V1_5_29,
+        CONTRACT_V1_5_30,
+        CONTRACT_V1_5_31,
+        CONTRACT_V1_5_32,
+        CONTRACT_V1_5_33,
+        CONTRACT_V1_5_34,
+        CONTRACT_V1_5_35,
       ]
     );
+  }
+
+  #[test]
+  fn pane_operations_require_their_own_published_contracts() {
+    for &version in SUPPORTED_PROTOCOL_VERSIONS {
+      assert_eq!(
+        supports_event_subscriptions(version),
+        matches!(
+          version,
+          CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+        )
+      );
+      assert_eq!(
+        supports_pane_lifecycle(version),
+        matches!(
+          version,
+          CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+        )
+      );
+      assert_eq!(
+        supports_pane_capture(version),
+        matches!(
+          version,
+          CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+        )
+      );
+      assert_eq!(
+        supports_pane_send(version),
+        matches!(version, CONTRACT_V1_5_34 | CONTRACT_V1_5_35)
+      );
+      assert_eq!(supports_input_handoff(version), version == CONTRACT_V1_5_35);
+    }
   }
 
   #[test]
@@ -2189,21 +2588,77 @@ mod tests {
     for &version in SUPPORTED_PROTOCOL_VERSIONS {
       assert_eq!(
         supports_state_delivery(version),
-        matches!(version, CONTRACT_V1_4_27 | CONTRACT_V1_4_28)
+        matches!(
+          version,
+          CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+        )
       );
-      assert_eq!(supports_avt_deltas(version), version == CONTRACT_V1_4_28);
+      assert_eq!(
+        supports_avt_deltas(version),
+        matches!(
+          version,
+          CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+        )
+      );
+      assert_eq!(
+        supports_program_status(version),
+        matches!(
+          version,
+          CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+        )
+      );
       assert_eq!(
         supports_session_archive(version),
         matches!(
           version,
-          CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+          CONTRACT_V1_4_25
+            | CONTRACT_V1_4_26
+            | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
         )
       );
       assert_eq!(
         supports_incremental_history(version),
         matches!(
           version,
-          CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+          CONTRACT_V1_4_26
+            | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
         )
       );
     }
@@ -2212,10 +2667,72 @@ mod tests {
   #[test]
   fn historical_feature_gates_reject_unknown_versions() {
     let unknown = ProtocolVersion::new(1, 1, 21);
+    assert!(!supports_input_handoff(unknown));
+    assert!(!supports_pane_send(unknown));
+    assert!(!supports_pane_capture(unknown));
+    assert!(!supports_pane_lifecycle(unknown));
+    assert!(!supports_event_subscriptions(unknown));
+    assert!(!supports_compact_history(unknown));
+    assert!(!supports_program_status(unknown));
     assert!(!supports_avt_deltas(unknown));
     assert!(!supports_state_delivery(unknown));
     assert!(!supports_session_archive(unknown));
     assert!(!supports_incremental_history(unknown));
+    assert!(!supports_view_zoom(unknown));
+    assert!(!supports_pane_resize(unknown));
+    assert!(!supports_divider_resize(unknown));
+    assert!(!supports_layout_lease_notifications(unknown));
+    assert!(!supports_extended_keys(unknown));
+    assert!(!supports_pane_moves(unknown));
+    assert!(!supports_client_presence(unknown));
+    assert!(!supports_session_rename(unknown));
+    assert!(!supports_session_statistics(unknown));
+    assert!(!supports_styled_history(unknown));
+    assert_eq!(history_page_bytes(unknown), MAX_HISTORY_PAGE_BYTES);
+  }
+
+  #[test]
+  fn history_page_limits_and_encodings_preserve_each_contract() {
+    for &version in SUPPORTED_PROTOCOL_VERSIONS {
+      assert_eq!(
+        supports_compact_history(version),
+        matches!(
+          version,
+          CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+        )
+      );
+      assert_eq!(
+        history_page_bytes(version),
+        if matches!(
+          version,
+          CONTRACT_V1_4_24
+            | CONTRACT_V1_4_25
+            | CONTRACT_V1_4_26
+            | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+        ) {
+          64 * 1024
+        } else {
+          MAX_HISTORY_PAGE_BYTES
+        }
+      );
+    }
+  }
+
+  #[test]
+  fn historical_feature_gates_preserve_each_contract() {
     for (version, zoom, pane, divider, keys, moves) in [
       (CONTRACT_V1_0_13, false, false, false, false, false),
       (CONTRACT_V1_1_14, false, false, false, false, false),
@@ -2233,23 +2750,26 @@ mod tests {
       (CONTRACT_V1_4_26, true, true, true, true, true),
       (CONTRACT_V1_4_27, true, true, true, true, true),
       (CONTRACT_V1_4_28, true, true, true, true, true),
-      (unknown, false, false, false, false, false),
+      (CONTRACT_V1_5_29, true, true, true, true, true),
+      (CONTRACT_V1_5_30, true, true, true, true, true),
+      (CONTRACT_V1_5_31, true, true, true, true, true),
+      (CONTRACT_V1_5_32, true, true, true, true, true),
+      (CONTRACT_V1_5_33, true, true, true, true, true),
+      (CONTRACT_V1_5_34, true, true, true, true, true),
+      (CONTRACT_V1_5_35, true, true, true, true, true),
     ] {
-      assert_eq!(
-        history_page_bytes(version),
-        if matches!(
-          version,
-          CONTRACT_V1_4_24
-            | CONTRACT_V1_4_25
-            | CONTRACT_V1_4_26
-            | CONTRACT_V1_4_27
-            | CONTRACT_V1_4_28
-        ) {
-          64 * 1024
-        } else {
-          MAX_HISTORY_PAGE_BYTES
-        }
-      );
+      assert_eq!(supports_view_zoom(version), zoom);
+      assert_eq!(supports_pane_resize(version), pane);
+      assert_eq!(supports_divider_resize(version), divider);
+      assert_eq!(supports_layout_lease_notifications(version), divider);
+      assert_eq!(supports_extended_keys(version), keys);
+      assert_eq!(supports_pane_moves(version), moves);
+    }
+  }
+
+  #[test]
+  fn historical_session_features_preserve_each_contract() {
+    for &version in SUPPORTED_PROTOCOL_VERSIONS {
       assert_eq!(
         supports_client_presence(version),
         matches!(
@@ -2260,14 +2780,15 @@ mod tests {
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
             | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
         )
       );
-      assert_eq!(supports_view_zoom(version), zoom);
-      assert_eq!(supports_pane_resize(version), pane);
-      assert_eq!(supports_divider_resize(version), divider);
-      assert_eq!(supports_layout_lease_notifications(version), divider);
-      assert_eq!(supports_extended_keys(version), keys);
-      assert_eq!(supports_pane_moves(version), moves);
       assert_eq!(
         supports_session_rename(version),
         matches!(
@@ -2281,6 +2802,13 @@ mod tests {
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
             | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
         )
       );
       assert_eq!(
@@ -2294,6 +2822,13 @@ mod tests {
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
             | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
         )
       );
       assert_eq!(
@@ -2308,6 +2843,13 @@ mod tests {
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
             | CONTRACT_V1_4_28
+            | CONTRACT_V1_5_29
+            | CONTRACT_V1_5_30
+            | CONTRACT_V1_5_31
+            | CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
         )
       );
     }
@@ -2815,6 +3357,7 @@ mod tests {
         running_command_redacted: false,
         running_command: None,
         tui_hint: TuiHint::Unknown,
+        program_status: None,
       }
     );
   }

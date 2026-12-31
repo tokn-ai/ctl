@@ -1,4 +1,4 @@
-# ctmux published protocol 1.4.28
+# ctmux published protocol 1.5.35
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -8,9 +8,10 @@ The maximum encoded frame size is 8 MiB.
 
 ### Raw output and history frames in 1.4.24
 
-After negotiation selects 1.4.24 or later, attachment output and history pages use raw
-bytes after a compact header. The four-byte length includes the entire payload
-below, including the tag and excluding the length itself.
+After negotiation selects 1.4.24 or later, attachment output and history pages use
+binary frames. The four-byte length includes the entire payload below, including
+the tag and excluding the length itself. Starting with 1.5.30, a history page
+can also use a [compact or compressed body](#compact-history-pages-in-1530).
 
 | Tag | Payload after the tag |
 | --- | --- |
@@ -98,6 +99,103 @@ marks, partial sequences, unsupported glyphs and uncertain baselines. No
 delta crosses a changed wrap boundary. A geometry change or journal gap uses
 normal checkpoint recovery. Switching delivery mode never requests history.
 
+### Program status in 1.5.29
+
+After negotiating `1.5.29` or later, `shell_state_response.shell_state`,
+`attached.shell_state` (also on resume) and `shell_state_changed.state`
+include `program_status`. A supporting daemon sends an empty `records` array
+when the terminal has no reports. All earlier contracts omit the entire field.
+Clients negotiating an earlier contract can keep processing OSC 7501 locally.
+
+```json
+{
+  "program_status": {
+    "records": [
+      {"state":"working","app":"build","progress":65},
+      {"state":"blocked","id":"publish","kind":"permission","message":"Publish?"}
+    ],
+    "completion_count": 3
+  }
+}
+```
+
+- `records` holds up to 64 unique IDs, least recently updated first. Omitted
+  `id` means the root. Every record requires `state` (`idle`, `working`,
+  `blocked`, `done` or `error`). A clear removes records from the next
+  snapshot. It has no wire state of its own.
+- Optional `app`, `id`, `title`, `message`, `kind` and `progress` follow the
+  [program reporting rules](program-status.md#reporting-rules). The wire
+  stores `title` and OSC `msg` as decoded UTF-8. Resolve missing `app` from
+  the nearest ancestor at display time. `kind` applies only to `blocked`.
+  `progress` is a whole percentage for `working` or `blocked`.
+- `completion_count` is a wrapping unsigned 32-bit change token. It advances
+  when a record transitions to `done` or `error`, including when a later
+  report replaces that result in the same PTY read. Compare it for inequality
+  only within one live attachment. The initial value is a baseline on every
+  attach or resume. A changed token may represent several completions.
+- The daemon observes the live PTY independently of viewers and publishes
+  complete snapshots at the existing shell revision and `observed_sequence`
+  boundaries. Raw output, credit, journal replay, leases and visibility of
+  command text are unchanged. Any viewer can read the program's untrusted
+  display text. Local extension reports never enter this contract.
+
+### Event subscriptions in 1.5.31
+
+After negotiating 1.5.31 or later, send one `subscribe_events` request
+on a dedicated connection. For example, a watcher for all terminals in the
+session named `work` can ask for program activity and layout revisions.
+
+```json
+{"type":"subscribe_events","scope":{"kind":"session","session":"work"},"topics":["status","layout"]}
+```
+
+The daemon resolves a session name or ID once. A session feed includes its
+current and future members, even when zoom hides them. A rename retains
+the subscription. Scope `{"kind":"terminal","terminal_id":"<id>"}` follows
+one terminal through promotion, pane moves and merges. Scope
+`{"kind":"host"}` includes all sessions on the connected daemon and can
+start empty. A missing target returns `session_not_found`. Older contracts reject
+the operation and retain their existing attachment and inspection behavior.
+
+Select one or more distinct topics. Every subscription includes terminal
+membership. `lifecycle` alone selects only membership. `status` adds OSC
+7501 records, `layout` adds view revisions, and `presence` adds per-terminal
+attachment counts. The daemon filters before queueing. Observers create
+no attachments, acquire no leases and do not affect session usage. They
+receive no PTY output, history, shell metadata or desktop extension reports.
+Program titles and messages remain untrusted display text.
+
+Every JSON response carries `type: "event"`, an `event` discriminator and
+a connection-local `seq` starting at one and increasing by one per frame.
+The CLI's newline-delimited JSON omits the outer `type`. For example, the
+fourth frame following a single-terminal baseline could be
+
+```json
+{"type":"event","seq":4,"event":"program_status_changed","terminal_id":"<id>","record":{"id":"publish","state":"blocked","kind":"permission"},"completion_count":0}
+```
+
+| Event | Meaning |
+| --- | --- |
+| `snapshot_begin`, `snapshot_end` | Replace the selected scope atomically with the enclosed entries. Each terminal occupies its own frame. Changes during delivery follow the end marker. |
+| `terminal_snapshot` | Insert a terminal on startup or on entry into the scope. Carries `terminal_id`, `session_id`, `session_name`, and the selected `program_status` and `presence` fields. An empty status has zero records. |
+| `program_status_changed` | Replace one `record` for `terminal_id`, make it newest and adopt `completion_count`. Resolve inherited `app` from the current records. |
+| `program_status_removed` | Delete every ID in `ids` for `terminal_id`. A null ID denotes the root. Reasons are `clear`, `expired`, `evicted` and `reset`. |
+| `terminal_moved` | Update `session_id` and `session_name` for a `terminal_id` that remains in scope. Retain the terminal's other state. |
+| `terminal_removed` | Drop a `terminal_id` on exit (`reason: "exited"`, nullable `exit_code`) or on leaving the watched session (`reason: "moved"`). From 1.5.32, an undoable close uses `reason: "closed"`. |
+| `session_renamed` | Update `session_name` for the given `session_id`. |
+| `view_changed` | Current `session_id`, `view_id` and `revision`, once per selected view during a snapshot and again on layout changes. Fetch `get_view` on a separate connection when needed. Compare revisions within one view. |
+| `presence_changed` | Replace the terminal's `presence` with counts of `connected` and `reconnecting` attachments. |
+| `gap` | Discard the previous baseline. A new snapshot follows. Intermediate changes may have been lost. |
+| `scope_ended` | The selected terminal exited, closed or its session no longer exists. The daemon closes the stream. |
+
+The daemon captures accepted changes before shell snapshots coalesce.
+An identical report for the newest record produces no event. Slow readers
+have a bounded queue of 256 matching events. The daemon takes a new
+snapshot on overflow. Sequence numbers and terminal output offsets cannot
+resume a subscription. A transport failure can lose changes. Reconnect with
+a fresh request and treat its snapshot as a new baseline. Close the socket
+to cancel. Any additional request on this stream is invalid.
+
 ### Internal build 7 attachment reconnect
 
 Internal build 7 adds an opaque `attachment_token` to `attached` and a corresponding
@@ -126,13 +224,13 @@ Internal build 10 separates three identities:
 Creation allocates a session, view, and initial terminal with distinct IDs.
 `SessionInfo` includes `session_id`, `view_id`, and `terminal_id`. Its size and
 output sequence describe the selected terminal, not an aggregate across a view.
-Listing selects the first leaf in each view; attachment and shell inspection
-select the requested terminal. The root name and creation time remain stable
+Listing selects the first terminal in view order. Attachment and shell
+inspection select the requested terminal. The root name and creation time remain stable
 when terminals move or the first terminal exits.
 Contract 1.1.20 adds explicit root renaming; it preserves those identities and
 the creation time while changing the authoritative name.
 
-`attach_session`, `resume_attachment`, and `get_shell_state` accept a root name,
+`attach_session`, `resume_attachment`, `get_shell_state` and `capture_pane` accept a root name,
 root ID, or terminal ID. A root selector opens the first terminal in layout order.
 Clients must pin subsequent reconnects to the returned `terminal_id`, because
 layout order and ownership may change. Output and input ownership remain scoped to that
@@ -142,35 +240,38 @@ terminal's exit; other terminals in the root may still be running.
 Internal build 11 makes `resize` and the layout lease view-wide. An attachment to any
 member terminal may acquire the one layout lease; input leases remain independent.
 The resize owner supplies the full canvas size. The daemon allocates integer cell
-rectangles and resizes every member PTY, including hidden tab groups. Horizontal
+rectangles and resizes placed PTYs. Detached members keep their last size. Horizontal
 splits divide columns, vertical splits divide rows; dividers consume one cell.
 Remainder cells go to earlier children. The minimum is two columns and one row
 per terminal. Resize requests smaller than the layout minimum use the minimum
 canvas, which smaller clients can scroll. Splits that cannot fit are rejected.
 
 `panes` entries contain `terminal_id`, `left`, `top`, `columns`, and `rows`.
-Their coordinates are relative to `canvas_size`. Tab children share bounds;
-clients retain their own selected tab and active pane. Observers display the
+Their coordinates are relative to `canvas_size`. Clients retain their own
+active pane. Observers display the
 shared grid through a viewport and must not resize individual PTYs to fit.
 Desktop and TUI clients can render the same coordinates without pixel-dependent
 layout calculations. Geometry stream events continue to describe each PTY's own
 allocated size, while `get_view` supplies the complete canvas geometry.
 
-One-shot topology requests are:
+Each of the following view and terminal requests uses a fresh connection.
 
 | Request | Effect |
 | --- | --- |
 | `get_view { session }` | Return the root's complete `view_snapshot` |
+| `send_pane { terminal_id, data, if_idle? }` | Write to a live terminal by exact ID with [1.5.34](#pane-input-in-1534) |
+| `capture_pane { session, lines?, join_wrapped? }` | Read one terminal's rendered text with [1.5.33](#pane-capture-in-1533) |
 | `rename_session { session, name }` | Rename the root in place; requires negotiated 1.1.20 |
 | `split_terminal { terminal_id, axis, command, working_directory, terminal_size }` | Create a terminal beside the target in the same view |
 | `update_view { session, expected_revision, layout }` | Replace arrangement with exactly the same terminal membership; reject stale revisions |
 | `promote_terminal { terminal_id, name }` | Move one of a root's multiple terminals to a new session/view |
 | `merge_sessions { source, destination }` | Join destination and source layouts in a horizontal split; remove source root/view |
-| `kill_terminal { terminal_id }` | Terminate only that terminal |
+| `edit_pane { terminal_id, action, source?, destination? }` | Move, float, detach, dock, close or recover a terminal with [1.5.32](#pane-placement-and-undo-in-1532) |
+| `kill_terminal { terminal_id }` | Terminate only that terminal, including one pending undo |
 | `kill_session { session }` | Terminate every terminal owned by the root; prevent new splits or moves into it |
 
-Successful view operations return `view_snapshot { view }`; terminal termination
-returns `success`. Rename returns `session_renamed { session }` with the updated
+`edit_pane` returns `pane_edited { receipt }`. Other successful layout edits
+return `view_snapshot { view }`. Terminal termination returns `success`. Rename returns `session_renamed { session }` with the updated
 `SessionInfo`. Names retain the existing 1–64 byte ASCII letters, digits,
 `-`, `_`, and `.` rule and must be unique. Closing and task-managed roots
 reject renaming. Clients pin the root ID before editing; a failed mutation is
@@ -196,8 +297,8 @@ layout, canvas size, membership (including exit), or root name. Layout nodes use
 `horizontal` places children side by side and `vertical` stacks them.
 Splits without weights divide space equally. Contract `1.1.16` adds optional
 positive `weights`, one per child, for proportional allocation (see below).
-Sessions provide tab-like navigation; views contain
-only terminals and splits. Legacy `tabs` input decodes recursively into horizontal
+Sessions provide tab-like navigation. A grid contains terminals and splits.
+Contract 1.5.32 also permits a `layers` root. Legacy `tabs` input decodes recursively into horizontal
 splits, preserving terminal IDs and child order. The server
 validates unique and complete membership, at most 64 terminals, and at most 16
 levels of nesting. Pane focus is client-local; layout and membership are
@@ -206,15 +307,189 @@ terminal IDs, processes, history, and existing attachments intact.
 
 Exiting terminals are removed from their view; redundant one-child groups
 collapse. The last exit removes the session and view, retaining the existing
-daemon idle-exit behavior. Layouts survive client disconnects, but like PTYs,
-do not survive daemon restart. Task-managed roots retain one terminal and reject
-splits and transfers so task lifecycle ownership remains unambiguous.
+daemon idle-exit behavior once all pending closes expire. The persistent
+[workspace](daemon-hotreload.md#recover-sessions-on-startup) restores layouts
+on a cold start with fresh shells. Task-managed roots retain one terminal
+and reject splits, transfers and pane edits.
 
 Internal build 12 removed tabbed views; build 13 adopted the ctmux checkpoint/history
 format names. Published `1.0.13` is the first contract. Handshakes negotiate the
 highest explicit shared contract, with advertisements retained separately from
 the selection. See [versioning policy](protocol-versioning.md). Unpublished older
 daemons need replacement; this does not migrate their running sessions.
+
+### Pane input in 1.5.34
+
+After negotiating `1.5.34` (build 34) or later, a client can send one `send_pane`
+on a fresh connection. The daemon returns `pane_sent` or an error and closes
+that connection. The client checks the selected contract before sending any
+input. It never falls back to attaching, taking a lease or retrying a write.
+
+```json
+{"type":"send_pane","terminal_id":"term-1","data":"cargo test\r","if_idle":true}
+```
+
+```json
+{"type":"pane_sent","receipt":{"terminal_id":"term-1","bytes_written":11}}
+```
+
+- `terminal_id` must match a live terminal on this daemon. Session names and
+  root IDs never resolve to a pane here. Floating and detached terminals
+  remain writable. An absent, closed or terminating target returns
+  `session_not_found`.
+- `data` is a JSON string containing 1–65,536 UTF-8 bytes after decoding.
+  Control bytes, including carriage return, must be explicit. Unsupported
+  versions and out-of-range input return `invalid_request` before lookup.
+- `if_idle` defaults to false. A one-shot write uses the same per-terminal
+  writer as attached input. It neither claims nor releases a lease. When
+  `if_idle` is true, the daemon checks input ownership under the lock held
+  through the write. Any owner, including one in reconnect grace, causes
+  `input_lease_held`. Read-only viewers alone do not block it. This check
+  says nothing about the program's state or a pending prompt.
+- The receipt confirms the entire PTY write and flush. A write error or lost
+  reply may mean partial or complete delivery. Clients check both the ID and
+  the UTF-8 byte count and must avoid automatic replay. A receipt contains
+  no input text. The PTY itself may echo input into output and history.
+
+A one-shot send neither vetoes a [pending handoff](#input-handoff-in-1535)
+nor extends an idle loan. The `if_idle` guard checks the current owner after
+applying any due timeout, including a return to the lender.
+
+The attached `input` message still requires the attachment's input lease.
+A send creates no attachment, checkpoint, history transfer or program-status
+report. Any resulting PTY output follows the usual output path.
+
+### Pane capture in 1.5.33
+
+After negotiating `1.5.33` (build 33), send `capture_pane` on a fresh
+connection. The daemon sends one `pane_captured` reply or an error and closes
+the connection. The request opens no viewer, takes no input or layout lease
+and makes no changes to the PTY. Earlier contracts remain available. A
+client negotiating an earlier contract should report capture as unavailable.
+
+```json
+{"type":"capture_pane","session":"term-1","lines":2,"join_wrapped":true}
+```
+
+```json
+{"type":"pane_captured","capture":{"session_id":"s-1","view_id":"v-1","terminal_id":"term-1","next_sequence":62000,"terminal_size":{"columns":80,"rows":24,"pixel_width":0,"pixel_height":0},"buffer":"primary","row_count":2,"truncated":true,"text":"tests passed\n$"}}
+```
+
+- A session name or ID selects the first terminal in layout order. Use a
+  terminal ID to follow a split, floating or detached pane across moves.
+  Terminals pending undo are unavailable until restored.
+- Without `lines` the source is the active screen. With `lines` the primary
+  buffer also includes in-memory scrollback. The `alternate` buffer always
+  exposes just its own screen. The optional count is an unsigned 16-bit
+  integer. Values outside 1–10,000 receive `invalid_request`. Capture reads
+  neither the durable archive nor a client's scroll position.
+- The daemon reads the current grid after redraws and erasures. It skips
+  blank rows below the last text, then selects the most recent physical
+  rows. `row_count` counts selected rows. `join_wrapped` defaults to false.
+  When true, it joins adjacent selected rows across soft wraps, preserving
+  spaces at the wrap. Other rows lose trailing ASCII spaces. Indentation
+  and interior blank lines remain.
+- `text` is UTF-8 without terminal styling or control sequences. LF separates
+  rows, with no final separator. An empty capture has zero rows and empty
+  text. The plain CLI adds one newline to nonempty text. `--json` prints
+  the inner `capture` object.
+- Text is bounded to 1 MiB including separators. The daemon examines at
+  most 2,097,152 cells. It keeps whole recent rows and sets `truncated` if
+  the row, text or scan limit omits older rows from the selected source.
+  A screen-only capture ignores scrollback when computing this flag.
+  The flag says nothing about history already evicted or cleared.
+- `terminal_size`, `buffer`, text and `next_sequence` reflect one PTY output
+  boundary. The sequence is the next raw byte offset. A resize can change
+  the grid without advancing it. Capture after an event reads the current
+  screen, which may have changed since that event.
+
+Captured text can include echoed input and application data. Treat it as
+sensitive, untrusted output. For status alone use `get_shell_state` or
+[subscribe to events](#event-subscriptions-in-1531).
+
+### Pane placement and undo in 1.5.32
+
+After negotiating `1.5.32` (build 32), send a one-shot `edit_pane` on the
+daemon that owns both terminal IDs. For example, this request places the
+test runner below the log in another view.
+
+```json
+{"type":"edit_pane","terminal_id":"tests","action":{"kind":"move","anchor_id":"log","side":"below","percent":50},"source":{"view_id":"dev-view","expected_revision":3},"destination":{"view_id":"logs-view","expected_revision":5}}
+```
+
+```json
+{"type":"pane_edited","receipt":{"terminal_id":"tests","session_id":"logs","view_id":"logs-view","revision":6}}
+```
+
+The receipt identifies the resulting owner, or the previous owner for
+`close`. Use `get_view` for the layout. A cross-session move commits both
+layouts under one registry lock. It advances each surviving view once,
+removes an empty source, releases any source layout lease on the moving
+terminal and preserves its input lease, attachments, process, status and
+history. It cannot steal the destination resize lease. Focus stays local.
+
+The optional `source` and `destination` guards pin a view ID and revision.
+Pass the active owner's `attachment_token` inside the corresponding guard
+when the view has a layout lease. Keep credentials private. An unguarded
+move resolves both stable IDs at commit time and requires unleased views.
+A stale guard, invalid anchor, task-managed terminal, terminating root,
+invalid bounds or impossible geometry rejects the placement before
+publication. An unchanged placement keeps its revision. Placement changes
+clear shared zoom on the affected views.
+
+| `action.kind` | Other action fields and effect |
+| --- | --- |
+| `move` | Split the tiled `anchor_id` on `side` (`left`, `right`, `above` or `below`). `percent` from 1 to 99 gives the moving pane's share, subject to integer sizing and minimums. |
+| `float` | Supply `bounds` as below. Position the terminal above the grid and raise it to the top of the stack. |
+| `detach` | Remove the rectangle for everyone. Keep the terminal in the session with its last PTY size. |
+| `dock` | Place a floating or detached member to the right of the whole grid. Start a grid if needed. |
+| `close` | Revoke attachments, remove public membership and return `receipt.undo`. |
+| `undo` | Supply the same `terminal_id` and the close `ticket`. The daemon consumes the ticket on success. |
+
+A view with floating or detached members uses one outer `layers` node.
+
+```json
+{"kind":"layers","tiled":{"kind":"terminal","terminal_id":"editor"},"floating":[{"terminal_id":"tests","bounds":{"left":15,"top":15,"width":70,"height":70}}],"detached":["log"]}
+```
+
+- `tiled` is a grid or `null`. Divider paths start at the grid. The grid
+  can be rearranged with `update_view` if the floating and detached lists
+  stay identical. Splits and swaps target tiled terminals.
+- `floating` is ordered back to front. The four integer percentages measure
+  position and extent from the top left of the canvas. Each extent must
+  be positive and fit within 100%. Round to the nearest cell, enforce a
+  two-column, one-row minimum and clamp the origin to fit.
+- `terminals` contains every member once in grid, floating, then detached
+  order. `panes` contains only placed rectangles in paint order. A session
+  may have zero rectangles. It remains addressable, including through
+  status events and archives. A pure grid keeps its original wire shape.
+
+A close returns `"undo":{"ticket":"<opaque>","expires_at_ms":<unix-ms>}`
+only to the caller. Keep this bearer credential in memory. The daemon
+allows up to 64 concurrent pending closes for 60 seconds each, measured
+with a monotonic clock. Natural exit, explicit termination or a daemon
+restart can end recovery earlier. The original split or floating position
+returns if the surviving layout still matches and the caller can resize
+it. With a conflicting edit, lease or smaller canvas, undo restores a
+detached member so the current placement stays intact. If the root vanished,
+undo recreates its IDs and chooses a new name if the old one is in use.
+A new attachment needs a fresh token.
+
+An invalid, expired or already used ticket returns `session_not_found`.
+Clients can discard that ticket and offer the previous close. A transport
+error leaves the outcome unknown.
+
+`terminal_removed` reports `closed` immediately with a null exit code. The
+terminal's scoped stream ends. An undo emits a new `terminal_snapshot`
+to matching active subscriptions. A move within scope emits `terminal_moved`
+when the owner changes. Placement changes use `view_changed`. No ticket
+appears in an event, archive or workspace.
+
+Contracts through `1.5.31` retain the previous request and layout shapes.
+They receive the grid, or a single member at canvas size when there is no
+grid. Layered archives omit the optional layout for these readers. A
+1.5.31 observer receives `moved` for a close, indicating departure from
+scope. Older clients cannot issue `edit_pane`.
 
 ## Connection lifecycle
 
@@ -224,7 +499,9 @@ explicit `supported_versions` set. The daemon replies with
 `handshake_accepted` or a structured error. One command follows a successful
 handshake.
 
-Most commands receive one response and close. `attach_session` creates a
+Most commands receive one response and close.
+[`subscribe_events`](#event-subscriptions-in-1531) opens a one-way metadata stream.
+`attach_session` creates a
 logical attachment and changes the connection into a bidirectional stream.
 `resume_attachment` rebinds a replacement stream to an existing logical
 attachment:
@@ -232,10 +509,12 @@ attachment:
 - daemon to client: `attached` (including a complete `shell_state` snapshot),
   an optional checkpoint/history pair, replayed `output`, then live `output`
   or negotiated `screen_delta`,
-  replacing `checkpoint`, requested `history_page`, and `shell_state_changed`;
+  replacing `checkpoint`, requested `history_page`, `lease_status` and `shell_state_changed`.
 - client to daemon: `input`, `resize`, `set_view_zoom`, `resize_pane`,
-  `resize_divider`, lease acquire/release, `heartbeat`, `set_delivery_mode`,
-  `presentation_applied`, `history_request`, `request_checkpoint`, or `detach`;
+  `resize_divider`, lease acquire/release, [`request_input`, `respond_input` and
+  `input_for_lease`](#input-handoff-in-1535), `heartbeat`, `set_delivery_mode`,
+  `presentation_applied`, `history_request`, `history_delta_request`,
+  `history_zstd_request`, `history_received`, `request_checkpoint`, or `detach`.
 - daemon to client: `heartbeat_ack`, `detached` after an explicit detach is
   processed, and `session_ended` when the child exits.
 
@@ -382,6 +661,108 @@ The two requested leases are intentionally independent. A desktop client can
 retain input while a separate client owns layout, and a viewer can attach
 without requesting either capability.
 
+### Input handoff in 1.5.35
+
+An agent should attach with `request_input_lease: false` and choose an
+explicit request. `acquire` transfers input until release, detach, expiry of
+the attachment or another successful handoff. `borrow` temporarily transfers
+input and remembers the previous writer. The following are alternative
+requests on an attached connection.
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"acquire"}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"idle_ms":30000}}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"duration_ms":60000}}}
+```
+
+Use the last observed `input_control.revision`, or zero if absent, as
+`expected_revision`. A free pane grants immediately. When another attachment
+owns input, the daemon reserves one request per terminal and starts a
+five-second countdown. The current writer keeps input during the countdown.
+Other requests receive `busy`. Repeating the same request from the requester
+keeps the existing deadline. Passive attach, reconnect, `acquire_lease` and
+layout operations never initiate a handoff.
+
+The direct reply is `lease_status` for `input`. Changes also reach other
+negotiated attachments as `lease_status` with `notification: true`. These
+snapshots can coalesce. `attached.input_lease` and `lease_status.status` carry
+the same optional `input_control` object. A pending reply is an acknowledgement.
+Wait for `owned_by_client: true` before sending input.
+
+```json
+{"type":"lease_status","lease":"input","notification":true,"status":{"held":true,"owned_by_client":true,"input_control":{"revision":0,"pending":{"request_id":2,"request":{"mode":"borrow","timeout":{"idle_ms":30000}},"requester":"agent","by_client":false,"remaining_ms":4998}}}
+```
+
+`requester` is an untrusted client display label. `by_client` identifies
+the requester to itself. The current writer may send `allow` to grant
+immediately or `decline` to keep input. Only the requester may send `cancel`.
+The daemon checks the request ID and role for every response.
+
+```json
+{"type":"respond_input","request_id":2,"decision":"decline"}
+```
+
+Nonempty user input from the current writer automatically declines the
+pending request and the same bytes reach the PTY. A transport interruption
+or replacement involving either participant cancels a pending request.
+If the countdown ends without a conflict, the daemon grants input.
+
+During a loan, `borrowed` carries `timeout`, `lent_by_client` and a snapshot of
+`remaining_ms`. Choose exactly one timeout from 1 to 4,294,967,295 milliseconds.
+Both clocks start at grant. Only the borrower's nonempty user input restarts
+`idle_ms`. A `duration_ms` deadline stays fixed. Output, terminal replies and
+heartbeats leave both clocks unchanged. An active loan rejects further
+requests except `acquire` from the lender, which reclaims input immediately.
+Lender typing is rejected and never replayed. The borrower can return input
+with `release_lease` for `input` or detach. Otherwise the loan times out.
+Transport loss preserves the loan during reconnect grace and keeps the
+original deadline. Expiry of the borrower's attachment also releases input.
+If the lender has detached or expired, or the pane was free when borrowed,
+return leaves input unheld.
+
+Moving, floating or hiding a pane keeps its attachments, handoff and loan
+deadline. Closing a pane for undo revokes the attachments. Undo restores
+the terminal without its previous owner, pending request or loan.
+
+On grant and return the ownership revision changes. Bind each queued input
+to the revision observed when accepting those bytes. The original `input`
+frame represents revision zero. Use `input_for_lease` for later revisions
+and for automatic terminal replies. Set `terminal_reply: true` only for
+generated replies. The default is false. Old input cannot be delivered
+after a loan returns to the same writer.
+
+```json
+{"type":"input_for_lease","revision":3,"data":[108,115,13]}
+```
+
+`input_control.outcome` describes a refusal or ended turn for the affected
+client. Possible values are `busy`, `unavailable`, `stale`, `declined`,
+`owner_active`, `cancelled`, `reclaimed` and `timed_out`. A stale request
+or response leaves the current negotiation intact. A stale input frame
+from a current writer gets `invalid_request`. A non-owner gets
+`input_lease_required`. Neither closes the attachment.
+
+Only the requester and daemon need 1.5.35 to start a handoff. A connected
+writer on a contract through 1.5.34 has the same five seconds to veto
+`acquire` or `borrow` by typing. It receives no prompt or unsolicited input
+status and cannot explicitly answer. Every nonempty `input` frame from
+that writer counts, including automatic replies it cannot mark separately.
+Silence grants the request. A writer still attaching or waiting to reconnect
+keeps input and the requester receives `unavailable`.
+
+Older clients keep their original input frames, passive acquisition and
+lease status shape. They receive `invalid_request` for the three new
+operations. After a transfer their writes receive `input_lease_required`
+until they own input again. A loan returns to a surviving older lender
+on release or timeout. A client that cached a lost lease can refresh it
+with `acquire_lease` for input.
+
 ## Shell awareness
 
 Shell-awareness metadata is optional, advisory session state beside the raw VT
@@ -442,6 +823,8 @@ The state contains:
   `prompt_phase` is `running`. It is nonempty, at most 256 UTF-8 bytes, and
   contains no control characters. It is not parsed as a process identity or
   command invocation.
+- `program_status` carries the terminal's [OSC 7501 records](#program-status-in-1529)
+  under `1.5.29` or newer.
 - `tui_hint`: `unknown`, `inline`, or `alternate_screen`. The final value is a
   terminal-parser observation, not a claim that an application is or is not a
   TUI. Some TUIs do not use the alternate screen, and some ordinary programs
@@ -766,6 +1149,49 @@ full bytes of that same snapshot. Superseded or expired pins retain the
 existing `history_snapshot_expired` behavior. Earlier contracts continue to
 transfer full snapshots.
 
+### Compact history pages in 1.5.30
+
+The selected contract permits compact pages for both `history_request` and
+`history_delta_request`. A client can also allow Zstandard for one page by
+sending `history_zstd_request { snapshot_id, offset, max_bytes, baseline_hash? }`.
+Omit `baseline_hash` for a full snapshot. Include it to request the literal
+stream of an incremental transfer. The same pin, expiry, fallback and
+acknowledgement rules apply. The desktop, TUI and CLI request Zstandard over
+SSH. Earlier contracts retain their original requests and page formats.
+
+All three page tags use the [same header](#raw-output-and-history-frames-in-1424).
+The length prefix counts the encoded wire payload. The 64 KiB page limit,
+`max_bytes`, `offset` and `next_offset` count decoded bytes in the requested
+stream. When the continuation byte is 1, add the decoded page length to
+`offset`. Decode each page independently before assembling the stream.
+Snapshot hashes, byte counts and delta copy ranges still use canonical JSONL.
+
+| Tag | Body after the snapshot ID |
+| --- | --- |
+| `0x02` | Original bytes, including an empty final page. |
+| `0x05` | Compact records that expand to the exact original bytes. |
+| `0x06` | A single Zstandard frame of the original bytes with a declared content size and no trailing data. Only allowed in response to `history_zstd_request`. |
+
+An encoded body must be smaller than its decoded bytes. The daemon tries
+level 1 Zstandard on opted-in pages of at least 1,024 bytes and uses it
+only if it beats both raw and compact sizes. A request can therefore
+receive different encodings on successive pages.
+
+Each compact record begins with a two-byte unsigned big-endian header.
+Read both bytes before scanning for LF, since either header byte can equal
+LF. A header of `0xffff` copies the following bytes verbatim through the
+next LF or the end of the page. This preserves fragments even when a
+page boundary splits a UTF-8 character or an escape sequence.
+
+For other headers, bit 15 is the wrapped flag and the low 15 bits count
+trailing ASCII spaces. The remaining record contains the original JSON-escaped
+text without surrounding quotes or trailing spaces, optionally a NUL followed
+by the original JSON styles array including brackets, then LF. Rebuild
+`{"text":"…","wrapped":false}` with the indicated spaces restored inside
+the string, `true` for a wrapped row, and `,"styles":[…]` before the closing
+brace when present. Append LF. Preserve the original escaping and style
+bytes, including styles on padded cells.
+
 ## Deliberately deferred
 
 - disk-backed journals;
@@ -783,8 +1209,9 @@ ownership is independent, and zoom never takes another client's lease. Invalid
 targets and denied ownership produce nonfatal control errors.
 
 `view_snapshot` adds optional `zoomed_terminal_id`. The saved `layout` and
-`panes` retain every terminal and its ordinary split rectangle; `terminals`
-reports each actual PTY size. When zoomed, clients render only that terminal at
+`panes` retain each placed terminal's ordinary rectangle. `terminals` reports
+each actual PTY size, including detached members. A detached member cannot
+be zoomed. When zoomed, clients render only that terminal at
 `(0, 0)` with the full `canvas_size`. Membership always comes from `terminals`,
 so hiding a pane does not close its attachment or discard copy state.
 

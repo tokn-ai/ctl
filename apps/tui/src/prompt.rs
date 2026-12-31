@@ -1,6 +1,6 @@
 use crate::actions::{Action, Direction};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ctmux_proto::{LeaseKind, ResizeDirection, SplitAxis};
+use ctmux_proto::{InputDecision, LeaseKind, ResizeDirection, SplitAxis};
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
@@ -10,6 +10,13 @@ const COMMAND_NAMES: &[&str] = &[
   "split-window",
   "swap-pane",
   "break-pane",
+  "move-pane",
+  "float-pane",
+  "dock-pane",
+  "detach-pane",
+  "list-panes",
+  "close-pane",
+  "undo-close",
   "select-pane",
   "last-pane",
   "display-panes",
@@ -26,6 +33,9 @@ const COMMAND_NAMES: &[&str] = &[
   "detach-client",
   "list-keys",
   "take-input",
+  "allow-input",
+  "decline-input",
+  "cancel-input",
   "release-input",
   "take-resize",
   "release-resize",
@@ -353,6 +363,8 @@ pub(crate) enum Command {
   },
   KillSession(Option<String>),
   SelectPane(usize),
+  ListPanes,
+  Pane(PaneCommand),
   BreakPane {
     name: Option<String>,
     detached: bool,
@@ -361,6 +373,62 @@ pub(crate) enum Command {
     kind: LeaseKind,
     requested: bool,
   },
+  RespondInput(InputDecision),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PaneCommand {
+  Move(ctmux_proto::PaneSide, String),
+  Float(ctmux_proto::FloatBounds),
+  Dock(Option<String>),
+  Detach,
+  Close,
+  Undo,
+}
+
+fn pane_command(name: &str, args: &[String]) -> Result<Command, String> {
+  let args: Vec<_> = args.iter().map(String::as_str).collect();
+  let action = match (name, args.as_slice()) {
+    ("move-pane", [direction, anchor]) => {
+      use ctmux_proto::PaneSide;
+      let side = match *direction {
+        "-L" | "--left" => PaneSide::Left,
+        "-R" | "--right" => PaneSide::Right,
+        "-U" | "--above" => PaneSide::Above,
+        "-D" | "--below" => PaneSide::Below,
+        _ => return Err(usage("move-pane -L|-R|-U|-D PANE")),
+      };
+      PaneCommand::Move(side, (*anchor).into())
+    }
+    ("float-pane", []) => PaneCommand::Float(ctmux_proto::FloatBounds::default()),
+    ("float-pane", [left, top, width, height]) => {
+      let number = |value: &str| {
+        value
+          .parse::<u8>()
+          .map_err(|_| usage("float-pane [LEFT TOP WIDTH HEIGHT]"))
+      };
+      let bounds = ctmux_proto::FloatBounds {
+        left: number(left)?,
+        top: number(top)?,
+        width: number(width)?,
+        height: number(height)?,
+      };
+      if !bounds.is_valid() {
+        return Err("Use percentages that fit inside the canvas".into());
+      }
+      PaneCommand::Float(bounds)
+    }
+    ("dock-pane", [] | [_]) => PaneCommand::Dock(args.first().map(|id| (*id).into())),
+    ("detach-pane", []) => PaneCommand::Detach,
+    ("close-pane", []) => PaneCommand::Close,
+    ("undo-close", []) => PaneCommand::Undo,
+    ("list-panes", []) => return Ok(Command::ListPanes),
+    ("float-pane", _) => return Err(usage("float-pane [LEFT TOP WIDTH HEIGHT]")),
+    ("move-pane", _) => return Err(usage("move-pane -L|-R|-U|-D PANE")),
+    ("dock-pane", _) => return Err(usage("dock-pane [PANE]")),
+    _ => return Err(usage(name)),
+  };
+  Ok(Command::Pane(action))
 }
 
 pub(crate) fn parse(text: &str) -> Result<Command, String> {
@@ -385,6 +453,8 @@ pub(crate) fn parse(text: &str) -> Result<Command, String> {
       ["-h"] => Ok(Command::Action(Action::Split(SplitAxis::Horizontal))),
       _ => Err(usage("split-window [-h|-v]")),
     },
+    "move-pane" | "float-pane" | "dock-pane" | "detach-pane" | "close-pane" | "undo-close"
+    | "list-panes" => pane_command(name, args),
     "select-pane" => select_pane_command(args),
     "resize-pane" => resize_command(args),
     "swap-pane" => swap_command(args),
@@ -458,6 +528,13 @@ fn command_name(name: &str) -> Option<&'static str> {
     "split-window" | "splitw" => "split-window",
     "swap-pane" | "swapp" => "swap-pane",
     "break-pane" | "breakp" => "break-pane",
+    "move-pane" => "move-pane",
+    "float-pane" => "float-pane",
+    "dock-pane" => "dock-pane",
+    "detach-pane" => "detach-pane",
+    "close-pane" => "close-pane",
+    "undo-close" | "undo" => "undo-close",
+    "list-panes" => "list-panes",
     "select-pane" | "selectp" => "select-pane",
     "last-pane" | "lastp" => "last-pane",
     "display-panes" | "displayp" => "display-panes",
@@ -473,7 +550,10 @@ fn command_name(name: &str) -> Option<&'static str> {
     "refresh-client" | "refresh" => "refresh-client",
     "detach-client" | "detach" => "detach-client",
     "list-keys" | "lsk" => "list-keys",
-    "take-input" => "take-input",
+    "take-input" | "acquire-input" => "take-input",
+    "allow-input" => "allow-input",
+    "decline-input" => "decline-input",
+    "cancel-input" => "cancel-input",
     "release-input" => "release-input",
     "take-resize" => "take-resize",
     "release-resize" => "release-resize",
@@ -590,6 +670,9 @@ fn no_argument_command(name: &str, args: &[String]) -> Result<Command, String> {
     "refresh-client" => Action::Refresh,
     "detach-client" => Action::Detach,
     "list-keys" => Action::Help,
+    "allow-input" => return Ok(Command::RespondInput(InputDecision::Allow)),
+    "decline-input" => return Ok(Command::RespondInput(InputDecision::Decline)),
+    "cancel-input" => return Ok(Command::RespondInput(InputDecision::Cancel)),
     "take-input" | "release-input" | "take-resize" | "release-resize" => {
       return Ok(Command::Lease {
         kind: if name.ends_with("input") {
@@ -807,12 +890,22 @@ mod tests {
     }
     for (name, kind, requested) in [
       ("take-input", LeaseKind::Input, true),
+      ("acquire-input", LeaseKind::Input, true),
       ("release-input", LeaseKind::Input, false),
       ("take-resize", LeaseKind::Layout, true),
       ("release-resize", LeaseKind::Layout, false),
     ] {
       assert_eq!(parse(name), Ok(Command::Lease { kind, requested }));
     }
+    for (name, decision) in [
+      ("allow-input", InputDecision::Allow),
+      ("decline-input", InputDecision::Decline),
+      ("cancel-input", InputDecision::Cancel),
+    ] {
+      assert_eq!(parse(name), Ok(Command::RespondInput(decision)));
+      assert!(parse(&format!("{name} 1")).is_err());
+    }
+    assert!(parse("borrow-input").is_err());
     for amount in ["0", "-1", "65536", "1.5", "ten"] {
       assert!(
         parse(&format!("resizep -R {amount}"))

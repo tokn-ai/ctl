@@ -927,16 +927,22 @@ its live pane. A menu or tab drag closes first. This leaves any other tab
 you were inspecting untouched.
 
 The sidebar and tabs show the same activity for open sessions.
+[Any program can report status](../../docs/program-status.md) using OSC 7501.
+The daemon tracks these reports even while Desktop is closed. Reopening a
+pane restores its current status without marking old results as new. Open
+**Pane actions** to inspect the focused pane’s report, including a retained
+result and any title or message.
 
 | Program | What you see |
 | --- | --- |
+| Any program using OSC 7501 | A ring shows progress. An amber marker shows a request for input. Hover for the program name and any reported details. |
 | htop | The shell icon traces up to 16 recent CPU readings, about one per second. It uses the displayed average or the mean of visible cores. Refreshes never add a dot, even if the CPU meters are hidden. |
 | Cargo | A ring fills as the build progresses. It spins when the build has started without a known percentage. |
 | Codex | A spinning ring means a turn is running. A new result in the background adds a blue dot. An amber marker means Codex needs your input. |
 
-An amber **?** means Codex has a question. A **shield** means it needs
-approval, and **!** covers other requests such as signing in. Opening
-the tab keeps the marker visible. A queued question shows only the **?**
+An amber **?** means the program has a question. A **shield** means it
+needs approval. A **lock** indicates a sign-in request. **!** covers other
+requests. Opening the tab keeps the marker visible. A queued question shows only the **?**
 even while Codex continues working. Answer in Codex as usual. When the
 last question clears, the ring returns if work is still in progress.
 
@@ -952,7 +958,8 @@ unavailable it checks the live screen, so custom layouts or hidden status
 lines can prevent detection. It never polls the remote machine.
 
 These [built-in activity extensions](src/features/terminal/extensions/README.md)
-ship with Desktop. The linked guide shows how to add another program.
+run only in Desktop while the pane is open. Their reports stay on this
+client. The linked guide shows how to add another program.
 
 For a split session, the selected row, tab, and footer follow the focused
 pane. After a pane exits, the row and tab keep its last folder and drop
@@ -1138,11 +1145,38 @@ for details.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.
+
+### Arrange running panes
+
+With ctmux protocol 1.5.32, open **Pane actions → Arrange pane…** to
+change a live pane's placement for everyone viewing the session.
+
+- **Move beside another pane…** lets you pick a tiled pane and a side.
+  The destination can be another session with a known layout on the same
+  host. The process, history and terminal ID follow the move.
+- **Float over the grid** centers the pane. Drag its top grip to move it
+  or its lower-right corner to resize it. Escape cancels a drag. For
+  precise placement, choose **Set floating position and size…** and enter
+  four whole percentages. For example, `10 5 60 80` starts 10% from the
+  left and 5% from the top, and uses 60% of the width and 80% of the height.
+  Use **Bring to front** to raise a pane or **Dock in grid** to tile it.
+- **Detach pane** removes the rectangle and keeps the process running.
+  Choose a pane under **Detached panes** to dock it. If all panes are
+  detached, choose **Restore a detached pane…** on the empty canvas.
+- **Close pane** asks for confirmation. **Undo close** restores the last
+  close in this window for up to 60 seconds, even after the last tab
+  disappears. If the previous layout no longer fits, look under
+  **Detached panes**. Closing a tab only disconnects this client.
+  **Terminate pane…** ends the process immediately.
+
 **Move to new session** in **Pane actions** moves the focused pane into
 its own session in the sidebar with its last known folder, if available.
 With the default prefix, press **Ctrl+B**
 then **!**. The original tab stays open on a remaining pane. If you switch
 tabs or focus another control while waiting, your newer choice wins.
+
+### Select, copy and paste
+
 Hold **⌘** on macOS or **Ctrl** on Linux and Windows while dragging
 to copy terminal text on release. If you release outside the window,
 moving back with the button up cancels the selection and restores scrolling.
@@ -1178,7 +1212,20 @@ Losing or releasing input control discards input still waiting in the app.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** or choose **Take input** in the command palette. Focus
 returns to that pane immediately. Once control is granted, paste again.
-The app does not queue a blocked paste. To give up control, click the
+The app does not queue a blocked paste.
+
+With ctmux 1.5.35, requesting an occupied pane gives the current writer five
+seconds to respond. The footer shows who is asking and whether the request
+is for lasting control or a timed loan. Choose **Keep input** or type in
+the pane to decline. Choose **Allow now** to grant early. The requester
+can choose **Cancel request**. If nobody objects, control passes when the
+countdown ends. The notification bell can take you to a background pane.
+An older writer sees no prompt. Typing during the same five seconds
+declines the request, and silence allows the transfer.
+
+When an agent borrows input, your pane stays read-only until you choose
+**Reclaim input**, the agent gives it back or the loan times out. Typing
+does not take it back. To give up control of a writable pane, click the
 keyboard icon or choose **Release input**. These actions work in a live
 pane even after a neighboring process has exited. Click the focused pane’s
 folder in the footer to copy its full path and keep typing in the terminal.

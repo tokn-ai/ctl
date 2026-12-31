@@ -219,6 +219,20 @@ impl Frame {
     // Only cells not covered by a pane become dividers; no border reduces PTY space.
     let mut covered = vec![false; usize::from(self.columns) * usize::from(height)];
     for rect in &view.visible_panes() {
+      if view.zoomed_terminal_id.is_none()
+        && view
+          .layout
+          .floating()
+          .iter()
+          .any(|pane| pane.terminal_id == rect.terminal_id)
+      {
+        self.float_frame(
+          rect,
+          (offset_x, offset_y),
+          &mut covered,
+          rect.terminal_id == focused,
+        );
+      }
       let pane = panes.get(&rect.terminal_id);
       let copy = copies.get(&rect.terminal_id);
       let lines: Vec<_> = pane.map_or_else(Vec::new, |pane| pane.model.vt.view().collect());
@@ -287,7 +301,54 @@ impl Frame {
         self.live_cursor(pane, rect, (offset_x, offset_y));
       }
     }
-    self.dividers(view, &covered, (offset_x, offset_y), focused);
+    if view.layout.tiled().is_some() {
+      self.dividers(view, &covered, (offset_x, offset_y), focused);
+    }
+  }
+
+  // Paint in stacking order. Clear the content even while a new attachment
+  // is loading, and erase any wide glyph that straddles an overlay edge.
+  fn float_frame(
+    &mut self,
+    rect: &ctmux_proto::PaneGeometry,
+    offset: (u16, u16),
+    covered: &mut [bool],
+    focused: bool,
+  ) {
+    let mut palette = avt::Vt::new(2, 1);
+    palette.feed_str("\x1b[36mX\x1b[90mX");
+    let pen = *palette.line(0).cells()[usize::from(!focused)].pen();
+    let left = i32::from(rect.left) - i32::from(offset.0) - 1;
+    let top = i32::from(rect.top) - i32::from(offset.1) - 1;
+    let right = left + i32::from(rect.columns) + 1;
+    let bottom = top + i32::from(rect.rows) + 1;
+    let x1 = u16::try_from(left.max(0)).expect("bounded left edge");
+    let x2 =
+      u16::try_from((right + 1).clamp(0, i32::from(self.columns))).expect("bounded right edge");
+    if x1 >= x2 {
+      return;
+    }
+    for row in top.max(0)..=bottom.min(i32::from(self.rows) - 2) {
+      let y = u16::try_from(row).expect("visible row");
+      self.clear_badge_glyphs(x1, y, x2 - x1, (0, self.columns));
+      for x in x1..x2 {
+        if self.cursor == Some((x, y)) {
+          self.cursor = None;
+        }
+        covered[usize::from(y) * usize::from(self.columns) + usize::from(x)] = true;
+        let col = i32::from(x);
+        let ch = match (col == left, col == right, row == top, row == bottom) {
+          (true, _, true, _) => '╭',
+          (_, true, true, _) => '╮',
+          (true, _, _, true) => '╰',
+          (_, true, _, true) => '╯',
+          (true, _, _, _) | (_, true, _, _) => '│',
+          (_, _, true, _) | (_, _, _, true) => '─',
+          _ => ' ',
+        };
+        self.set(x, y, Pixel { ch, width: 1, pen });
+      }
+    }
   }
 
   fn live_cursor(&mut self, pane: &Pane, rect: &ctmux_proto::PaneGeometry, offset: (u16, u16)) {
@@ -492,6 +553,25 @@ fn badge_bounds(
   })
 }
 
+/// Borders are local decoration. They must not send mouse input to the PTY
+/// below them or activate a covered split divider.
+pub(crate) fn on_float_frame(
+  view: &ViewInfo,
+  rect: &ctmux_proto::PaneGeometry,
+  (x, y): (u16, u16),
+) -> bool {
+  let right = rect.left.saturating_add(rect.columns);
+  let bottom = rect.top.saturating_add(rect.rows);
+  (rect.left.saturating_sub(1)..=right).contains(&x)
+    && (rect.top.saturating_sub(1)..=bottom).contains(&y)
+    && (x < rect.left || x == right || y < rect.top || y == bottom)
+    && view
+      .layout
+      .floating()
+      .iter()
+      .any(|pane| pane.terminal_id == rect.terminal_id)
+}
+
 pub fn pane_at<'a>(
   view: &'a ViewInfo,
   panes: &BTreeMap<String, Pane>,
@@ -517,13 +597,15 @@ pub fn pane_at<'a>(
   if let Some(zoomed) = view.zoomed_terminal_id.as_deref() {
     return (x < view.canvas_size.columns && y < view.canvas_size.rows).then_some(zoomed);
   }
-  view
-    .panes
-    .iter()
-    .find(|pane| {
-      x >= pane.left && x - pane.left < pane.columns && y >= pane.top && y - pane.top < pane.rows
-    })
-    .map(|pane| pane.terminal_id.as_str())
+  for pane in view.panes.iter().rev() {
+    if x >= pane.left && x - pane.left < pane.columns && y >= pane.top && y - pane.top < pane.rows {
+      return Some(&pane.terminal_id);
+    }
+    if on_float_frame(view, pane, (x, y)) {
+      return None;
+    }
+  }
+  None
 }
 
 /// Map host coordinates into a pane, clamping a captured drag to its boundaries.
@@ -1185,6 +1267,46 @@ mod tests {
     assert_eq!(&host.text()[..3], content);
     assert_eq!(host.cursor(), cursor);
     assert!(host.text()[3].starts_with(" reconnecting"));
+  }
+
+  #[test]
+  fn overlay_hit_testing_respects_paint_order_and_masks_borders_and_dividers() {
+    use ctmux_proto::{FloatBounds, FloatingPane, ViewLayout};
+    let mut view = number_view(20, 10);
+    let overlay = |terminal_id: &str, left| FloatingPane {
+      terminal_id: terminal_id.into(),
+      bounds: FloatBounds {
+        left,
+        top: 20,
+        width: 30,
+        height: 60,
+      },
+    };
+    view.layout = ViewLayout::Layers {
+      tiled: Some(Box::new(view.layout)),
+      floating: vec![overlay("c", 10), overlay("d", 20)],
+      detached: Vec::new(),
+    };
+    view.panes = view.layout.pane_geometry(&view.canvas_size).unwrap();
+    let hit = |point| {
+      pane_at(
+        &view,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        "a",
+        (20, 11),
+        point,
+      )
+    };
+    assert_eq!(hit((0, 4)), Some("a"));
+    assert_eq!(hit((1, 4)), None);
+    assert_eq!(hit((2, 4)), Some("c"));
+    assert_eq!(hit((3, 4)), None);
+    assert_eq!(hit((5, 4)), Some("d"));
+    assert_eq!(hit((10, 4)), None);
+    assert_eq!(hit((11, 4)), Some("b"));
+    assert_eq!(crate::divider::Divider::hit(&view, (10, 4)), None);
+    assert!(crate::divider::Divider::hit(&view, (10, 0)).is_some());
   }
 
   #[test]

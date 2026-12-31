@@ -68,6 +68,7 @@ async fn partial_prefix_allows_commands_and_preserves_page_and_reply_order() {
     &page,
     0,
     PROTOCOL_VERSION,
+    HistoryCompression::None,
     Instant::now() + LIMIT,
     &mut control,
   );
@@ -114,7 +115,14 @@ async fn stalled_page_limits_queued_replies_and_expires() {
   let deadline = Instant::now() + Duration::from_millis(250);
   let result = timeout(
     LIMIT,
-    io.write_history_page(&page, 0, PROTOCOL_VERSION, deadline, &mut control),
+    io.write_history_page(
+      &page,
+      0,
+      PROTOCOL_VERSION,
+      HistoryCompression::None,
+      deadline,
+      &mut control,
+    ),
   )
   .await
   .expect("stalled page outlived its deadline")
@@ -137,6 +145,7 @@ async fn superseding_a_stalled_attachment_cancels_the_page() {
     &page,
     0,
     PROTOCOL_VERSION,
+    HistoryCompression::None,
     Instant::now() + LIMIT,
     &mut control,
   );

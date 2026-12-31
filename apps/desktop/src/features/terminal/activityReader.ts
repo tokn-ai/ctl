@@ -124,3 +124,18 @@ export class ActivityReader implements ActivitySource {
     return lines;
   }
 }
+
+/** With daemon snapshots, never interpret a replayed OSC 7501 as a fresh
+ * worker signal. Other subscriptions on the same write still apply. */
+export function consumeProgramStatus(hints: ActivityHints) {
+  let found = false;
+  for (const [id, frame] of hints) {
+    const signals = frame.signals;
+    if (!frame.overflow?.delete(7501) && !signals.osc?.some(([code]) => code === 7501)) continue;
+    found = true;
+    if (!frame.overflow?.size) frame.overflow = undefined;
+    signals.osc = signals.osc?.filter(([code]) => code !== 7501);
+    if (!signals.osc?.length && signals.title === undefined && !frame.overflow) hints.delete(id);
+  }
+  return found;
+}

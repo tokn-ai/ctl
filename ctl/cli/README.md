@@ -144,6 +144,50 @@ reconnections, and is zeroized when the invocation ends. It is never returned to
 the caller, logged, audited, or saved. Terminal interaction, command input/output
 and exit status remain independent of the password channel.
 
+## Sessions and panes
+
+Use `ctl session` to manage a group of terminals and `ctl pane` to work
+with an individual terminal. Both use the same target as `ctl ctmux`.
+For example, prefix each command with `ctl -H build` in place of `ctl`
+to work on a saved host. The existing `ctl ctmux` and standalone `ctmux`
+commands remain available.
+
+```sh
+ctl session create dev --cwd /srv/project
+ctl session list --json
+ctl pane list dev --json
+# Set $editor to the terminal_id in this session.
+ctl pane split "$editor" --vertical
+ctl pane list dev
+# Set $tests to the new terminal_id.
+ctl pane move "$tests" --right "$editor" --percent 40
+ctl pane send "$tests" 'cargo test' --enter --if-idle
+ctl pane capture "$tests" --lines 50
+```
+
+| Task | Command |
+| --- | --- |
+| Start detached, optionally with a program | `ctl session create [NAME] [--cwd DIR] [-- PROGRAM ARGS...]` |
+| Inspect sessions, viewers or layout | `ctl session list [--unused] [--json]`, `ctl session clients [SESSION] [--json]`, `ctl session view SESSION` |
+| Attach to an existing terminal | `ctl session attach SESSION [--read-only] [--resize]`, then Ctrl+] to detach |
+| Rename or end a whole session | `ctl session rename SESSION NAME`, `ctl session terminate SESSION` |
+| Find stable IDs and layout revisions | `ctl pane list [SESSION] --json` |
+| Inspect a pane or watch changes | `ctl pane state ID --json`, `ctl pane watch [ID] --topic status,layout,presence --json` |
+| [Read rendered text](../../ctmux/cli/README.md#capture-pane-text) | `ctl pane capture ID [--lines N] [--join-wrapped] [--json]` |
+| [Send input](../../ctmux/cli/README.md#send-pane-input) | `ctl pane send ID TEXT [--enter]`, `ctl pane send ID --stdin`, `ctl pane send ID --key Ctrl+C` |
+| [Arrange running panes](../../ctmux/cli/README.md#arrange-running-panes) | `ctl pane move ID --below ANCHOR`, `ctl pane float ID`, `ctl pane detach ID`, `ctl pane dock ID` |
+| Give a split its own session | `ctl pane promote ID --name scratch` |
+| Close reversibly | Save the private JSON from `ctl pane close ID` and pipe it to `ctl pane undo --stdin` within 60 seconds. |
+
+`list` and `watch` under `pane` use the 1.5.31 event feed. A list uses one
+snapshot including hidden members. A watch follows an ID across sessions
+or watches all terminals on that host if you omit the ID. Placement and
+undo require 1.5.32, capture requires 1.5.33, and send requires 1.5.34.
+With `--if-idle`, any input owner blocks the write, including a borrower
+or a reconnecting viewer. A one-shot send neither declines a pending
+[handoff](../../docs/ctmux-protocol.md#input-handoff-in-1535) nor extends
+an idle loan.
+
 ## Persistent shells
 
 ```sh

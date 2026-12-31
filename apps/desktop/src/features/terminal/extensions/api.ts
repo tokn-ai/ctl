@@ -1,10 +1,22 @@
-import type { ActivityRegion } from "../../../lib/types";
+import type { ActivityRegion, BlockReason, ProgramState } from "../../../lib/types";
 
-export type AttentionReason = "question" | "approval" | "other";
+export type AttentionReason = "question" | "approval" | "auth" | "other";
+
+/** A single local report owned by the current worker activation. */
+export type ProgramReport = { title?: string; message?: string } & (
+  | { state: "working"; progress?: number | null }
+  | { state: "blocked"; kind?: BlockReason; progress?: number }
+  | { state: "idle" | "done" | "error" }
+);
 export type ScreenRegion = ActivityRegion;
 export type UnreadPolicy = "output" | "completion" | "silent";
 
-export type TabActivity = { extension_id: string; name: string } & (
+export type ActivityIdentity = { name: string; detail?: string } & (
+  | { source: "osc7501" }
+  | { source?: "extension"; extension_id: string }
+);
+
+export type TabActivity = ActivityIdentity & (
   | { kind: "attention"; reason: AttentionReason }
   | { kind: "metric"; metric: string; samples: readonly number[] }
   | { kind: "progress"; percent: number | null }
@@ -13,6 +25,10 @@ export type TabActivity = { extension_id: string; name: string } & (
 
 export interface ExtensionContext {
   readonly activity: TabActivity | null;
+  /** State of the daemon report for the current screen sample, when present. */
+  readonly nativeState?: ProgramState;
+  /** Replace this extension's status. Percentages are integers from 0 to 100. */
+  reportStatus(report: ProgramReport): void;
   setUnreadPolicy(policy: UnreadPolicy): void;
   setRunning(running: boolean): void;
   /** Fraction from 0 to 1, or null when the total is unknown. */

@@ -889,9 +889,32 @@ export interface TerminalSize {
   pixel_height: number | null;
 }
 
+export type InputDecision = "allow" | "decline" | "cancel";
+type BorrowTimeout = { idle_ms: number } | { duration_ms: number };
+
+export interface InputControl {
+  revision: number;
+  pending?: {
+    request_id: number;
+    request: { mode: "acquire" } | { mode: "borrow"; timeout: BorrowTimeout };
+    requester: string;
+    by_client: boolean;
+    remaining_ms: number;
+    /** Window-local monotonic deadline, retained across tab or pane switches. */
+    deadline_ms?: number;
+  };
+  borrowed?: {
+    timeout: BorrowTimeout;
+    lent_by_client: boolean;
+    remaining_ms: number;
+  };
+  outcome?: "busy" | "unavailable" | "stale" | "declined" | "owner_active" | "cancelled" | "reclaimed" | "timed_out";
+}
+
 export interface LeaseStatus {
   held: boolean;
   owned_by_client: boolean;
+  input_control?: InputControl;
 }
 
 export type LeaseKind = "input" | "layout";
@@ -929,7 +952,28 @@ export type ShellType =
 export type PromptPhase = "unknown" | "at_prompt" | "editing" | "running";
 export type TuiHint = "unknown" | "inline" | "alternate_screen";
 
+export type ProgramState = "idle" | "working" | "blocked" | "done" | "error";
+export type BlockReason = "permission" | "question" | "auth";
+
+export interface ProgramStatusRecord {
+  id?: string;
+  app?: string;
+  state: ProgramState;
+  kind?: BlockReason;
+  progress?: number;
+  title?: string;
+  message?: string;
+}
+
+/** Daemon-owned OSC 7501 records, least recently updated first. */
+export interface ProgramStatus {
+  records: ProgramStatusRecord[];
+  completion_count: number;
+}
+
 export interface ShellStateSummary {
+  /** Missing on daemons without OSC 7501 support. */
+  program_status?: ProgramStatus;
   shell_type: ShellType;
   cwd: string | null;
   cwd_display?: string | null;
@@ -1111,6 +1155,13 @@ export interface AttachmentDeliveryRequest extends AttachmentIdRequest {
 
 export interface AttachmentInputRequest extends AttachmentIdRequest {
   data_base64: string;
+  input_revision?: number;
+  terminal_reply?: boolean;
+}
+
+export interface AttachmentInputDecisionRequest extends AttachmentIdRequest {
+  request_id: number;
+  decision: InputDecision;
 }
 
 export interface AttachmentResizeRequest extends AttachmentIdRequest {
@@ -1466,7 +1517,28 @@ export type TaskLogEvent =
   | { event_type: "finished" }
   | { event_type: "error"; message: string };
 
+export interface FloatBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export type PaneAction =
+  | { kind: "move"; side: "above" | "below" | "left" | "right"; percent: number; anchor_id: string }
+  | { kind: "float"; bounds: FloatBounds }
+  | { kind: "dock" | "detach" | "close" }
+  | { kind: "undo"; ticket: string };
+export interface PaneReceipt {
+  session_id: string;
+  view_id: string;
+  terminal_id: string;
+  revision: string;
+  undo: { ticket: string; expires_at_ms: number } | null;
+}
+
 export type ViewLayout =
+  | { kind: "layers"; tiled: ViewLayout | null; floating: { terminal_id: string; bounds: FloatBounds }[]; detached: string[] }
   | { kind: "terminal"; terminal_id: string }
   | { kind: "split"; axis: "horizontal" | "vertical"; children: ViewLayout[]; weights?: number[] };
 

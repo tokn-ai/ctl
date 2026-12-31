@@ -25,6 +25,12 @@ old image resumes its workers and admits client reconnects. Hotreload reports
 failures through the control endpoint. Cooperative restart remains a separate
 operation.
 
+Hotreload preserves floating and detached panes. While a pane is pending
+[undo](ctmux-protocol.md#pane-placement-and-undo-in-1532), hotreload reports
+busy. Restoring the pane or letting the 60-second window expire resolves
+this condition. A cold or cooperative restart ends the undo window. The
+workspace omits closed panes and the daemon keeps tickets only in memory.
+
 ## Recover sessions on startup
 
 Ctmuxd saves open workspaces during normal use. On a cold start after a daemon
@@ -33,8 +39,10 @@ client requests. Each endpoint has a private `<key>.history` directory under
 `ctmux/workspaces` in the persistent ctl data directory. On first startup,
 ctmuxd migrates any old inline workspace into the new history store.
 
-Recovery retains session and pane IDs, names, split layouts, last known
-working directories, and bounded styled scrollback. Each pane starts a fresh
+Recovery retains session and pane IDs, names, split layouts, floating bounds
+and stacking order, detached members, last known working directories, and
+bounded styled scrollback. A session with only detached panes can be opened
+and docked after recovery. Each pane starts a fresh
 shell and marks the restored history. A visible managed task returns as an
 ordinary pane with a stopped-task notice. Its original command needs an explicit
 rerun from the task interface. A missing working directory uses the default

@@ -185,22 +185,32 @@ impl Workspace {
         "workspace metadata exceeds its size limit",
       ));
     }
-    self.history.record(&metadata, &saved.history_updates())
+    self
+      .history
+      .record_retaining(&metadata, &saved.history_updates(), &saved.held)
   }
 
   pub(crate) async fn archive(
     self: &Arc<Self>,
     sessions: &SessionManager,
     session_id: String,
+    supports_layers: bool,
   ) -> io::Result<Vec<u8>> {
     let workspace = Arc::clone(self);
     let sessions = sessions.clone();
-    tokio::task::spawn_blocking(move || workspace.capture_archive(&sessions, &session_id))
-      .await
-      .map_err(io::Error::other)?
+    tokio::task::spawn_blocking(move || {
+      workspace.capture_archive(&sessions, &session_id, supports_layers)
+    })
+    .await
+    .map_err(io::Error::other)?
   }
 
-  fn capture_archive(&self, sessions: &SessionManager, session_id: &str) -> io::Result<Vec<u8>> {
+  fn capture_archive(
+    &self,
+    sessions: &SessionManager,
+    session_id: &str,
+    supports_layers: bool,
+  ) -> io::Result<Vec<u8>> {
     let mut state = self.state();
     if state.frozen {
       return Err(io::Error::other("terminal workspace is restarting"));
@@ -220,6 +230,15 @@ impl Workspace {
     self.record(&saved)?;
     sessions.acknowledge_workspace_history(&saved);
     state.saved_revision = revision;
+    if !supports_layers
+      && matches!(
+        archive.info.layout,
+        Some(ctmux_proto::ViewLayout::Layers { .. })
+      )
+    {
+      // Historical readers can read every pane without a layout.
+      archive.info.layout = None;
+    }
     let pane_budget = ARCHIVE_ROWS_BUDGET / archive.panes.len().max(1);
     for pane in &mut archive.panes {
       let mut rows = VecDeque::new();

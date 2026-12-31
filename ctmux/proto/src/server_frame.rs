@@ -1,9 +1,21 @@
 use super::{
   ARCHIVE_CHUNK_BYTES, CodecError, ProtocolVersion, ServerMessage, history_page_bytes,
-  screen_delta, supports_session_archive, uses_binary_server_frames, write_frame_parts,
-  write_sized_frame,
+  screen_delta, supports_compact_history, supports_session_archive, uses_binary_server_frames,
+  write_frame_parts, write_sized_frame,
 };
+use std::borrow::Cow;
 use tokio::io::AsyncWrite;
+
+mod history;
+
+/// Extra compression a viewer is willing to receive for this history page.
+/// Compact rows need only the negotiated contract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HistoryCompression {
+  #[default]
+  None,
+  Zstd,
+}
 
 const OUTPUT_TAG: u8 = 1;
 const HISTORY_PAGE_TAG: u8 = 2;
@@ -15,7 +27,7 @@ const HISTORY_PAGE_HEADER_BYTES: usize = 1 + 8 + 1 + 1;
 const MAX_SNAPSHOT_ID_BYTES: usize = u8::MAX as usize;
 
 /// Writes a length-prefixed server message using the selected contract.
-/// Output, history pages, and archive chunks use raw byte bodies when negotiated.
+/// Output, history pages, and archive chunks use binary bodies when negotiated.
 /// # Errors
 /// Returns an error when the message cannot be encoded for the selected
 /// contract or the transport cannot be written or flushed.
@@ -45,6 +57,21 @@ pub async fn write_sized_server_frame<W>(
 where
   W: AsyncWrite + Unpin,
 {
+  write_sized_server_frame_with_compression(writer, message, version, HistoryCompression::None)
+    .await
+}
+
+/// Write a server frame, permitting Zstandard only for a requested history page.
+/// The result includes the length prefix and counts bytes after encoding.
+///
+/// # Errors
+/// Returns an error if the selected contract, frame or write is invalid.
+pub async fn write_sized_server_frame_with_compression<W: AsyncWrite + Unpin>(
+  writer: &mut W,
+  message: &ServerMessage,
+  version: ProtocolVersion,
+  compression: HistoryCompression,
+) -> Result<usize, CodecError> {
   if let ServerMessage::ScreenDelta {
     sequence_start,
     sequence_end,
@@ -110,14 +137,19 @@ where
           "history continuation offset does not match its byte length",
         ));
       }
+      let (tag, body) = if supports_compact_history(version) {
+        history::encode(data, compression == HistoryCompression::Zstd)
+      } else {
+        (HISTORY_PAGE_TAG, Cow::Borrowed(data.as_slice()))
+      };
       let mut prefix = [0; 4 + HISTORY_PAGE_HEADER_BYTES + MAX_SNAPSHOT_ID_BYTES];
-      prefix[4] = HISTORY_PAGE_TAG;
+      prefix[4] = tag;
       prefix[5..13].copy_from_slice(&offset.to_be_bytes());
       prefix[13] = u8::from(more);
       prefix[14] = id_len;
       let prefix_len = 4 + HISTORY_PAGE_HEADER_BYTES + usize::from(id_len);
       prefix[15..prefix_len].copy_from_slice(snapshot_id.as_bytes());
-      write_frame_parts(writer, &mut prefix[..prefix_len], data).await
+      write_frame_parts(writer, &mut prefix[..prefix_len], &body).await
     }
     _ => write_sized_frame(writer, message).await,
   }
@@ -126,11 +158,20 @@ where
 pub(super) fn decode(
   payload: Vec<u8>,
   version: ProtocolVersion,
+  compression: HistoryCompression,
 ) -> Result<ServerMessage, CodecError> {
   match payload.first().copied() {
     Some(OUTPUT_TAG) => decode_output(payload),
     Some(SCREEN_DELTA_TAG) => decode_delta(payload, version),
-    Some(HISTORY_PAGE_TAG) => decode_history_page(payload, version),
+    Some(history::COMPACT_TAG | history::ZSTD_TAG) if !supports_compact_history(version) => Err(
+      CodecError::InvalidBinaryFrame("encoded history was not negotiated"),
+    ),
+    Some(history::ZSTD_TAG) if compression != HistoryCompression::Zstd => Err(
+      CodecError::InvalidBinaryFrame("Zstandard history was not requested"),
+    ),
+    Some(HISTORY_PAGE_TAG | history::COMPACT_TAG | history::ZSTD_TAG) => {
+      decode_history_page(payload, version)
+    }
     Some(ARCHIVE_CHUNK_TAG) if supports_session_archive(version) => {
       let mut data = payload;
       validate_archive_chunk(data.len() - 1)?;
@@ -220,8 +261,13 @@ fn decode_history_page(
     .map_err(|_| CodecError::InvalidBinaryFrame("snapshot identifier is not UTF-8"))?
     .to_owned();
   let offset = u64::from_be_bytes(*offset);
-  let next_offset = history_next_offset(version, offset, data.len(), more)?;
-  drop(payload.drain(..HISTORY_PAGE_HEADER_BYTES + id_len));
+  let payload = if payload[0] == HISTORY_PAGE_TAG {
+    drop(payload.drain(..HISTORY_PAGE_HEADER_BYTES + id_len));
+    payload
+  } else {
+    history::decode(payload[0], data, history_page_bytes(version))?
+  };
+  let next_offset = history_next_offset(version, offset, payload.len(), more)?;
   Ok(ServerMessage::HistoryPage {
     snapshot_id,
     offset,
@@ -355,7 +401,14 @@ mod tests {
       }
     }
     for truncated in 5..=21 {
-      assert!(decode(binary[4..truncated].to_vec(), CONTRACT_V1_4_27).is_err());
+      assert!(
+        decode(
+          binary[4..truncated].to_vec(),
+          CONTRACT_V1_4_27,
+          HistoryCompression::None
+        )
+        .is_err()
+      );
     }
     binary[21] = b'\n';
     assert!(
@@ -488,14 +541,14 @@ mod tests {
     ];
     for payload in invalid_frames {
       assert!(matches!(
-        decode(payload.to_vec(), CONTRACT_V1_4_24),
+        decode(payload.to_vec(), CONTRACT_V1_4_24, HistoryCompression::None),
         Err(CodecError::InvalidBinaryFrame(_))
       ));
     }
     let mut oversized = vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, b's'];
     oversized.extend(vec![0; 65_537]);
     assert!(matches!(
-      decode(oversized, CONTRACT_V1_4_24),
+      decode(oversized, CONTRACT_V1_4_24, HistoryCompression::None),
       Err(CodecError::InvalidBinaryFrame(_))
     ));
   }

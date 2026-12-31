@@ -93,7 +93,7 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `[` | Browse history and select text in copy mode |
 | Page Up | Open history one page back |
 | `]` | Paste the local copy buffer into the active pane |
-| `I` | Take or release the active pane's input lease |
+| `I` | Take or release input, decline an incoming request, cancel your request or reclaim input you lent |
 | `R` | Take or release the view's resize lease |
 | `x` | Terminate the active pane; `y` confirms |
 | `d` | Detach and exit; sessions keep running |
@@ -166,6 +166,12 @@ The first command set uses familiar tmux names and aliases:
 | `resize-pane` / `resizep -L\|-R\|-U\|-D [N]` | Move the adjacent divider by `N` cells, default 1 |
 | `resize-pane -Z` | Toggle shared pane zoom |
 | `swap-pane` / `swapp -U\|-D [-d]` | Swap with the previous / next pane; `-d` keeps focus in the original slot |
+| `list-panes` | Show numbered terminal IDs, including floating and detached members |
+| `move-pane -L\|-R\|-U\|-D PANE` | Place the focused pane left, right, above or below a tiled pane in this session or `SESSION:PANE` |
+| `float-pane [LEFT TOP WIDTH HEIGHT]` | Float and raise the pane at whole canvas percentages |
+| `detach-pane` | Hide the focused pane for all clients while its process runs |
+| `dock-pane [PANE]` | Dock a floating or detached member in the grid |
+| `close-pane` / `undo-close` | Close with a 60-second undo window, or restore the most recent close in this TUI |
 | `break-pane` / `breakp [-d] [-n NAME]` | Move to a new flat session; `-d` stays in the original session |
 | `new-session` / `new [-s NAME]` | Create and select a session |
 | `switch-client` / `switchc -n\|-p\|-l\|-t NAME` | Next/previous/last session, or select an exact name or ID |
@@ -178,19 +184,44 @@ The first command set uses familiar tmux names and aliases:
 | `refresh-client` / `refresh` | Redraw the terminal |
 | `detach-client` / `detach` | Detach this client |
 | `list-keys` / `lsk` | Open help |
-| `take-input` / `release-input` | Request or release the focused pane's input ownership |
+| `take-input` / `acquire-input` | Request the focused pane's input or reclaim it from a borrower |
+| `release-input` | Give up input |
+| `allow-input` / `decline-input` | Answer another client's request |
+| `cancel-input` | Withdraw your pending request |
 | `take-resize` / `release-resize` | Request or release the view's resize ownership |
 
-Ownership commands are idempotent: repeating `take-resize` keeps ownership,
-and repeating `release-resize` keeps it released. Requests never displace another
-client. Read-only attachments can use local navigation, copy, and help commands;
-mutating commands retain their existing ownership and read-only checks.
+A normal attach takes input only if the pane is free. With ctmux 1.5.35,
+an explicit `take-input` on an occupied pane starts a five-second countdown.
+The current writer can type or paste to decline without losing that input,
+press **Ctrl+B I** to decline without typing, or use `allow-input` to grant
+immediately. Without a conflict, the requester gets input when time runs out.
+Press **Ctrl+B I** while waiting to cancel. Repeating `take-input` leaves
+the original countdown in place. Substitute your configured prefix for
+**Ctrl+B**.
+
+[Agents](../../ctmux/client/README.md#choosing-how-to-take-input) can also
+request a timed loan. The TUI shows the requested duration or idle limit.
+Once granted, typing while input is lent has no effect. Use **Ctrl+B I**
+or `take-input` to reclaim it immediately, or wait for return or timeout.
+The TUI only initiates lasting acquisitions. An older writer sees no
+prompt but can still decline by typing during the five seconds. If the
+writer stays quiet, control passes to the requester.
+Resize requests still require a free layout lease.
+Read-only attachments retain local navigation, copy and help.
 
 For example, enter `resize-pane -R 5` or `new-session -s "build-logs"`.
 Each submission accepts one command with literal quoted or escaped arguments.
 Unsupported commands, flags, command sequences, and shell expansion syntax
 report a local error. The prompt does not execute a shell fallback. Sessions
 remain flat, as with the prefix controls above.
+
+## Program status
+
+The bottom row follows the focused pane's [OSC 7501 reports](../../docs/program-status.md).
+It shows the program, an action such as `needs approval` and any percentage.
+Input requests take priority over ongoing work, results and idle records.
+`ctmux state TERMINAL_ID --json` lists all reports for that pane.
+Desktop extension reports stay in their desktop client.
 
 ## Scrollback and copy mode
 
@@ -396,6 +427,26 @@ Output, input, local controls, and resizing continue while a move awaits
 confirmation.
 Connected source observers remove a moved pane without treating it as an exit;
 actual exited panes still retain their final output until dismissed.
+
+With ctmux 1.5.32, press **Ctrl+B :** and enter `list-panes` for one-based
+member numbers and terminal IDs. `move-pane -D logs:1` moves the focused
+terminal below the first tiled member of `logs` and follows it. Omit `logs:`
+to move inside the current view. A different client's resize lease on
+either view blocks the move.
+
+`float-pane` raises the focused terminal over the grid. The default is
+centered at 70% of the canvas. For example, `float-pane 10 5 60 80` places
+its top left corner 10% from the left and 5% from the top. `detach-pane`
+hides it for all clients. **Ctrl+B d** disconnects only this TUI.
+`dock-pane 2` places member 2 beside the grid. With no argument, it docks
+the focused floating pane or the first detached member. This also works
+when the last visible pane has been detached.
+
+`close-pane` removes a pane for everyone and keeps the process alive for
+up to 60 seconds. `undo-close` (alias `undo`) restores it, including when
+the session disappeared. A conflicting layout change can leave it detached.
+Tickets live in this TUI until used, expired or the client exits.
+`kill-pane` terminates the process without an undo window.
 
 Each pane has its own bounded VT emulator. The renderer uses authoritative pane
 rectangles and the server's reserved separator cells, without taking rows or

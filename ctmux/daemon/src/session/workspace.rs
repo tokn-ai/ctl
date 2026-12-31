@@ -34,6 +34,10 @@ const MISSING_CWD: &str =
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SavedWorkspace {
+  // Protect durable history during the live undo window. Never relaunch a
+  // closed process from a cold workspace, or write a ticket to disk.
+  #[serde(skip)]
+  pub(crate) held: HashSet<String>,
   version: u32,
   next_automatic_name: Option<u64>,
   sessions: Vec<SavedSession>,
@@ -85,7 +89,7 @@ struct WorkspaceSource {
 
 impl SessionManager {
   pub(crate) fn capture_workspace(&self) -> io::Result<SavedWorkspace> {
-    let (next_automatic_name, mut sources) = {
+    let (next_automatic_name, mut sources, held) = {
       let registry = lock(&self.inner.registry);
       let sources = registry
         .sessions
@@ -93,7 +97,11 @@ impl SessionManager {
         .filter(|session| !session.closing)
         .filter_map(|session| WorkspaceSource::capture(session, &registry))
         .collect::<Vec<_>>();
-      (Some(registry.next_automatic_name), sources)
+      (
+        Some(registry.next_automatic_name),
+        sources,
+        registry.held.keys().cloned().collect(),
+      )
     };
     sources.sort_unstable_by(|a, b| a.session.id.cmp(&b.session.id));
     let pane_count: usize = sources.iter().map(|source| source.terminals.len()).sum();
@@ -113,6 +121,7 @@ impl SessionManager {
       })
       .collect();
     let workspace = SavedWorkspace {
+      held,
       version: VERSION,
       next_automatic_name,
       sessions,
@@ -388,7 +397,7 @@ impl SavedSession {
       return Err(invalid("invalid workspace view revision or canvas size"));
     }
     super::topology::validate_layout(&self.layout, 0).map_err(io::Error::other)?;
-    if matches!(&self.layout, ViewLayout::Split { .. }) {
+    if !matches!(&self.layout, ViewLayout::Terminal { .. }) {
       self
         .layout
         .pane_geometry(&self.canvas_size)
@@ -396,10 +405,9 @@ impl SavedSession {
     }
     let mut ids: HashSet<_> = self.panes.iter().map(|pane| pane.id.as_str()).collect();
     if self.panes.is_empty()
-      || self
-        .zoomed_terminal_id
-        .as_deref()
-        .is_some_and(|id| !ids.contains(id))
+      || self.zoomed_terminal_id.as_deref().is_some_and(|id| {
+        !ids.contains(id) || self.layout.detached().iter().any(|member| member == id)
+      })
       || self
         .layout
         .terminal_ids()
@@ -786,6 +794,7 @@ mod tests {
       panes: vec![pane],
     };
     SavedWorkspace {
+      held: HashSet::new(),
       version: INLINE_HISTORY_VERSION,
       next_automatic_name: Some(1),
       sessions: vec![session],

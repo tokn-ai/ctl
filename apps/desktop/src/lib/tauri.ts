@@ -11,6 +11,7 @@ import type {
   AttachmentDividerResizeRequest,
   AttachmentIdRequest,
   AttachmentInputRequest,
+  AttachmentInputDecisionRequest,
   AttachmentLeaseRequest,
   AttachmentPaneResizeRequest,
   AttachmentResizeRequest,
@@ -751,6 +752,12 @@ export async function acquireAttachmentLease(
   await invoke("acquire_attachment_lease", { request });
 }
 
+export async function respondAttachmentInput(
+  request: AttachmentInputDecisionRequest,
+): Promise<void> {
+  await invoke("respond_attachment_input", { request });
+}
+
 export async function resizeAttachmentDivider(
   request: AttachmentDividerResizeRequest,
 ): Promise<void> {
@@ -852,6 +859,13 @@ export async function cancelTaskLogs(subscription_id: string): Promise<void> {
 
 export async function restartTaskDaemon(): Promise<void> {
   await invoke("restart_task_daemon");
+}
+
+export async function editPane(target: ConnectionTarget, terminal_id: string, action: import("./types").PaneAction,
+  source?: import("./types").SessionView, destination?: import("./types").SessionView): Promise<import("./types").PaneReceipt> {
+  const guard = (view?: import("./types").SessionView) =>
+    view && { view_id: view.view_id, expected_revision: view.revision };
+  return invoke("edit_pane", { request: { target, terminal_id, action, source: guard(source), destination: guard(destination) } });
 }
 
 export async function sessionView(target: ConnectionTarget, action: import("./types").ViewAction): Promise<import("./types").SessionView | null> {

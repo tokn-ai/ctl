@@ -267,6 +267,8 @@ impl From<LeaseKind> for LeaseKindDto {
 pub struct LeaseStatusDto {
   pub held: bool,
   pub owned_by_client: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub input_control: Option<Box<ctmux_proto::InputControl>>,
 }
 
 impl From<LeaseStatus> for LeaseStatusDto {
@@ -274,6 +276,7 @@ impl From<LeaseStatus> for LeaseStatusDto {
     Self {
       held: value.held,
       owned_by_client: value.owned_by_client,
+      input_control: value.input_control,
     }
   }
 }
@@ -359,6 +362,9 @@ pub struct ShellStateDto {
   /// An OS-observed child name is independent of shell hooks and command visibility.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub foreground_process_name: Option<String>,
+  /// Omitted when the negotiated daemon does not track program status.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub program_status: Option<std::sync::Arc<ctmux_proto::ProgramStatus>>,
   pub tui_hint: TuiHintDto,
 }
 
@@ -376,6 +382,7 @@ impl From<ShellState> for ShellStateDto {
         ForegroundProcess::Child { name, .. } => name,
         ForegroundProcess::Shell | ForegroundProcess::Unknown => None,
       }),
+      program_status: value.program_status,
       tui_hint: value.tui_hint.into(),
     }
   }
@@ -480,6 +487,17 @@ pub enum ActivityRegion {
 pub struct SendInputRequestDto {
   pub attachment_id: String,
   pub data_base64: String,
+  #[serde(default)]
+  pub input_revision: u64,
+  #[serde(default)]
+  pub terminal_reply: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RespondAttachmentInputRequestDto {
+  pub attachment_id: String,
+  pub request_id: u64,
+  pub decision: ctmux_proto::InputDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1292,6 +1310,27 @@ mod tests {
   }
 
   #[test]
+  fn shell_state_dto_preserves_program_status_support_and_reports() {
+    let old = serde_json::to_value(ShellStateDto::from(ShellState::default())).unwrap();
+    assert!(old.get("program_status").is_none());
+    for records in [
+      serde_json::json!([]),
+      serde_json::json!([
+        {"app": "codex", "state": "working"},
+        {"id": "startup/trust", "state": "blocked", "kind": "permission"}
+      ]),
+    ] {
+      let status = serde_json::json!({"records": records, "completion_count": 1});
+      let state = ShellState {
+        program_status: Some(serde_json::from_value(status.clone()).unwrap()),
+        ..ShellState::default()
+      };
+      let json = serde_json::to_value(ShellStateDto::from(state)).unwrap();
+      assert_eq!(json["program_status"], status);
+    }
+  }
+
+  #[test]
   fn shell_state_dto_never_serializes_the_editable_command_line() {
     let state = ShellState {
       current_command_line: Some(ctmux_proto::CommandLine {
@@ -1418,6 +1457,7 @@ mod pane_resize_tests {
         LeaseStatus {
           held: true,
           owned_by_client: false,
+          input_control: None,
         },
         notification,
       ))

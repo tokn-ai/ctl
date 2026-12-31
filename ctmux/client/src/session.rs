@@ -273,6 +273,33 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn event_subscription_rejects_an_older_daemon_before_writing_its_request() {
+    use crate::events::EventStream;
+    use ctmux_proto::{CONTRACT_V1_5_30, EventScope, EventTopic};
+    let (client, mut server) = tokio::io::duplex(4096);
+    let peer = tokio::spawn(async move {
+      accept_contract(&mut server, CONTRACT_V1_5_30).await;
+      assert!(
+        read_frame::<_, ClientMessage>(&mut server)
+          .await
+          .unwrap()
+          .is_none()
+      );
+    });
+    assert!(matches!(
+      EventStream::subscribe(
+        client,
+        &identity(),
+        EventScope::Host,
+        vec![EventTopic::Status]
+      )
+      .await,
+      Err(ClientError::UnsupportedEvents(CONTRACT_V1_5_30))
+    ));
+    peer.await.unwrap();
+  }
+
+  #[tokio::test]
   async fn rename_pins_id_and_returns_authoritative_metadata() {
     let (client, mut server) = tokio::io::duplex(4096);
     let peer = tokio::spawn(async move {

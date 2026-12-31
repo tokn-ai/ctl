@@ -484,6 +484,7 @@ describe("TerminalTabs", () => {
     for (const [reason, label] of [
       ["question", "Codex has a question"],
       ["approval", "Codex needs approval"],
+      ["auth", "Codex needs you to sign in"],
       ["other", "Codex needs your attention"],
     ] as const) {
       act(() => store.update(key, pane, { ...codex, kind: "attention", reason }));

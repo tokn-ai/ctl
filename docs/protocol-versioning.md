@@ -1224,6 +1224,105 @@ replies. All earlier contracts remain available. Shell selection uses the
 existing `ctmux` command arguments. Optional WSL services use the existing
 Linux agent contracts. No other named protocol or product version changes.
 
+## Terminal program status
+
+The first `ctmux` change after v0.2.0 advances `1.4.28` (build 28) to
+`1.5.29` (build 29). [Program status](ctmux-protocol.md#program-status-in-1529)
+adds `program_status.records` and `program_status.completion_count` to
+shell snapshots on inspection, attachment, resume and live updates.
+All earlier major-1 contracts remain supported and omit the field. The
+private hotreload checkpoint retains live reports and an optional partial
+OSC. The receiving image must understand that partial observer when present.
+`ctmux_control` remains `1.1.4` (build 4). Desktop worker reports are local.
+No other named contract or product release version changes.
+
+## Compact history transfers
+
+`ctmux` advances from `1.5.29` (build 29) to `1.5.30` (build 30).
+[Compact history pages](ctmux-protocol.md#compact-history-pages-in-1530)
+add binary tag `0x05` for full and incremental history. The new
+`history_zstd_request` permits tag `0x06` for one page and takes an optional
+`baseline_hash` for delta literals. Raw pages remain valid. All earlier
+major-1 contracts retain their existing encodings. Page offsets, limits,
+delta copies and hashes still describe the original bytes.
+`ctmux_control` stays at `1.1.4` (build 4). Its existing statistics maps
+can include the new request name. No other named contract or product
+release version changes.
+
+## Read-only ctmux events
+
+`ctmux` advances from `1.5.30` (build 30) to `1.5.31` (build 31).
+[`subscribe_events`](ctmux-protocol.md#event-subscriptions-in-1531) opens a
+dedicated read-only stream for a host, session or terminal. Sequenced `event`
+frames carry an initial snapshot, membership and selected status, layout and
+presence changes. A gap precedes a replacement snapshot after overflow.
+All earlier major-1 contracts retain their existing behavior. The new request
+requires negotiation of 1.5.31. `ctmux_control` stays at `1.1.4` (build 4).
+Its statistics maps can include `subscribe_events` and `event`. No other
+named contract or product version changes.
+
+## Pane placement and undo
+
+`ctmux` advances from `1.5.31` (build 31) to `1.5.32` (build 32).
+[Pane placement and undo](ctmux-protocol.md#pane-placement-and-undo-in-1532)
+add one-shot `edit_pane` and `pane_edited`, optional source and destination
+guards, a `layers` layout root with floating and detached members, and
+the event removal reason `closed`. Only the direct close receipt contains
+the single-use undo ticket. Membership can exceed the number of rectangles.
+
+All previously published contracts remain negotiable. Earlier clients
+receive a grid or single-terminal projection, and layered archives omit
+the optional layout. The 1.5.31 event stream maps a close to `moved`.
+`ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
+the new frame names. Other named protocols and the product version stay
+unchanged.
+
+## Live pane capture
+
+`ctmux` advances from `1.5.32` (build 32) to `1.5.33` (build 33).
+[Pane capture](ctmux-protocol.md#pane-capture-in-1533) adds `capture_pane`
+with a terminal or session selector, an optional row limit and an optional
+soft-wrap flag. Its one-shot `pane_captured` reply contains bounded UTF-8
+text, IDs, the active buffer, dimensions, output boundary, physical row
+count and truncation flag. It acquires no leases.
+
+Capture requires the new contract. All earlier published contracts remain
+negotiable with their existing behavior. `ctmux_control` remains at `1.1.4`
+(build 4). Its statistics maps can include `capture_pane` and `pane_captured`.
+Other named protocols and the product version (`0.2.0`) are unchanged.
+
+## One-shot pane input
+
+`ctmux` advances from `1.5.33` (build 33) to `1.5.34` (build 34).
+[Pane input](ctmux-protocol.md#pane-input-in-1534) adds `send_pane`
+with an exact terminal ID, bounded UTF-8 input and an optional `if_idle`
+guard. The daemon replies with `pane_sent` carrying the terminal ID and
+byte count. The new `input_lease_held` error reports a rejected guarded
+write. Attached input still requires ownership.
+
+Clients send the new request under 1.5.34 or later. Earlier contracts remain
+negotiable with their existing behavior. The grouped CLI commands reuse
+existing operations for listing, watching, capture, session and layout
+changes. `ctmux_control` stays at `1.1.4` (build 4) and its statistics maps
+can include `send_pane` and `pane_sent`. Other named protocols and product
+version `0.2.0` are unchanged.
+
+## Negotiated ctmux input ownership
+
+`ctmux` advances from `1.5.34` (build 34) to `1.5.35` (build 35).
+[Input handoff](ctmux-protocol.md#input-handoff-in-1535) adds `request_input`
+for acquisition and timed borrowing, `respond_input` for decisions and
+`input_for_lease` for revision-checked writes and automatic terminal replies.
+Input lease snapshots can include `input_control` and changes can arrive as
+unsolicited `lease_status` notifications. Earlier major-1 clients keep their
+existing wire shapes and passive acquisition. A connected older writer
+receives no prompt. Its nonempty input vetoes a request during the same
+five-second window, and silence allows the transfer. The private daemon
+reload checkpoint preserves an active loan and its monotonic deadline.
+`ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
+the three new frame names. Other named contracts and product version `0.2.0`
+are unchanged.
+
 ## Local Tailscale peer discovery
 
 The `ctld` contract advances from `1.5.22` (build 22) to `1.5.23` (build 23).

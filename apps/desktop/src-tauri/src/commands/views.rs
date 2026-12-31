@@ -159,6 +159,74 @@ pub async fn session_view(request: ViewRequest) -> CommandResult<Option<ViewDto>
     .map_err(view_error)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneEditRequest {
+  target: ConnectionTargetDto,
+  terminal_id: String,
+  action: ctmux_proto::PaneAction,
+  source: Option<PaneGuardDto>,
+  destination: Option<PaneGuardDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaneGuardDto {
+  view_id: String,
+  expected_revision: String,
+}
+
+#[derive(Serialize)]
+pub struct PaneReceiptDto {
+  terminal_id: String,
+  session_id: String,
+  view_id: String,
+  revision: String,
+  undo: Option<ctmux_proto::PaneUndo>,
+}
+
+#[tauri::command]
+pub async fn edit_pane(
+  window: tauri::WebviewWindow,
+  state: tauri::State<'_, crate::state::AppState>,
+  request: PaneEditRequest,
+) -> CommandResult<PaneReceiptDto> {
+  let mut target = request.target;
+  let mut guard = |observed: PaneGuardDto| -> CommandResult<ctmux_proto::PaneGuard> {
+    let credential = state.layout_credential(window.label(), &target, &observed.view_id);
+    let attachment_token = credential.map(|(verified, token)| {
+      target = verified;
+      token
+    });
+    Ok(ctmux_proto::PaneGuard {
+      view_id: observed.view_id,
+      expected_revision: observed
+        .expected_revision
+        .parse()
+        .map_err(CommandErrorDto::backend)?,
+      attachment_token,
+    })
+  };
+  let edit = ctmux_proto::PaneEdit {
+    terminal_id: request.terminal_id,
+    action: request.action,
+    source: request.source.map(&mut guard).transpose()?,
+    destination: request.destination.map(guard).transpose()?,
+  };
+  let receipt = view_client(&target)
+    .await?
+    .edit_pane(edit)
+    .await
+    .map_err(view_error)?;
+  Ok(PaneReceiptDto {
+    terminal_id: receipt.terminal_id,
+    session_id: receipt.session_id,
+    view_id: receipt.view_id,
+    revision: receipt.revision.to_string(),
+    undo: receipt.undo,
+  })
+}
+
 async fn view_client(
   target: &ConnectionTargetDto,
 ) -> CommandResult<ViewClient<ctl_client::Transport>> {

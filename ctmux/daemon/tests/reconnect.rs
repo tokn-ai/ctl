@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "reconnect/input.rs"]
+mod input;
 mod support;
 
 use ctmux_ipc::{control_socket_path, request_local_daemon_restart};
@@ -570,6 +572,75 @@ async fn attach_history_owner(socket: &Path, session: &str) -> TestResult<UnixSt
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn previous_contract_rejects_zstd_and_keeps_raw_history_pages() -> TestResult {
+  use tokio::io::AsyncReadExt;
+
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
+  let (session, owner) = create_styled_history(&socket).await?;
+  let mut stream = historical_connection(&socket, ctmux_proto::CONTRACT_V1_5_29).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::AttachSession {
+      session: session.clone(),
+      resume_from: None,
+      terminal_size: TerminalSize::default(),
+      request_input_lease: false,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  let ServerMessage::Attached {
+    history_manifest: Some(manifest),
+    ..
+  } = raw_message(&mut stream).await?
+  else {
+    return Err("missing legacy history manifest".into());
+  };
+  acknowledge_output(&mut stream, manifest.sequence).await?;
+  let max_bytes = ctmux_proto::history_page_bytes(ctmux_proto::CONTRACT_V1_5_29) as u64;
+  write_frame(
+    &mut stream,
+    &ClientMessage::HistoryZstdRequest {
+      snapshot_id: manifest.snapshot_id.clone(),
+      baseline_hash: None,
+      offset: 0,
+      max_bytes,
+    },
+  )
+  .await?;
+  expect_error(&mut stream, ErrorCode::InvalidRequest).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::HistoryRequest {
+      snapshot_id: manifest.snapshot_id.clone(),
+      offset: 0,
+      max_bytes,
+    },
+  )
+  .await?;
+  loop {
+    let mut prefix = [0; 5];
+    timeout(Duration::from_secs(3), stream.read_exact(&mut prefix)).await??;
+    let frame = raw_message(&mut prefix.as_slice().chain(&mut stream)).await?;
+    if let ServerMessage::HistoryPage { data, .. } = frame {
+      assert_eq!(prefix[4], 0x02);
+      assert_colored_numbered_history(&data, &manifest)?;
+      break;
+    }
+  }
+  drop(owner);
+  drop(stream);
+  kill_shell_session(&socket, &session).await?;
+  wait_for_daemon_exit(daemon, "daemon still running after legacy transfer").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_page_in_flight_does_not_block_resize_for_another_viewer() -> TestResult {
   use tokio::io::AsyncReadExt;
 
@@ -602,12 +673,14 @@ async fn history_page_in_flight_does_not_block_resize_for_another_viewer() -> Te
   )
   .await?;
 
-  // Wait for the page to start before resizing. Its body exceeds the macOS
-  // socket buffer. Withhold it until the other client sees the new geometry.
+  // Identify the page by tag. The manifest counts decoded bytes. Keep the
+  // wire body larger than the macOS socket buffer to exercise backpressure.
   let prefix = loop {
-    let mut prefix = [0; 4];
+    let mut prefix = [0; 5];
     timeout(Duration::from_secs(3), owner.read_exact(&mut prefix)).await??;
-    if u64::from(u32::from_be_bytes(prefix)) >= manifest.total_bytes {
+    if prefix[4] == 0x05 {
+      let length = u32::from_be_bytes(prefix[..4].try_into()?);
+      assert!(length > 32 * 1024 && u64::from(length) < manifest.total_bytes);
       break prefix;
     }
     let metadata = raw_message(&mut prefix.as_slice().chain(&mut owner)).await?;
@@ -4235,7 +4308,8 @@ async fn view_resize_lease_spans_panes_and_resizes_the_whole_canvas() -> TestRes
     ServerMessage::Attached {
       layout_lease: LeaseStatus {
         held: true,
-        owned_by_client: false
+        owned_by_client: false,
+        ..
       },
       input_lease: LeaseStatus {
         owned_by_client: true,
@@ -5778,4 +5852,269 @@ async fn shared_view_zoom_progresses_while_control_messages_remain_ready() -> Te
   drop(owner);
   wait_for_daemon_exit(daemon, "zoom fairness daemon did not exit").await?;
   result
+}
+
+async fn attach_before_program_status(socket: &Path, id: &str) -> TestResult<UnixStream> {
+  use ctmux_proto::CONTRACT_V1_4_28;
+  let mut old = historical_connection(socket, CONTRACT_V1_4_28).await?;
+  write_frame(
+    &mut old,
+    &ClientMessage::GetShellState { session: id.into() },
+  )
+  .await?;
+  let legacy: serde_json::Value = read_frame(&mut old).await?.unwrap();
+  assert!(legacy["shell_state"].is_object());
+  assert!(legacy["shell_state"].get("program_status").is_none());
+
+  let mut viewer = historical_connection(socket, CONTRACT_V1_4_28).await?;
+  write_frame(
+    &mut viewer,
+    &ClientMessage::AttachSession {
+      session: id.into(),
+      resume_from: None,
+      terminal_size: TerminalSize::default(),
+      request_input_lease: false,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  let ServerMessage::Attached {
+    shell_state,
+    checkpoint,
+    ..
+  } = required_message(&mut viewer).await?
+  else {
+    return Err("expected historical attachment".into());
+  };
+  assert!(shell_state.program_status.is_none());
+  if let Some(checkpoint) = checkpoint {
+    acknowledge_output(&mut viewer, checkpoint.sequence).await?;
+  }
+  Ok(viewer)
+}
+
+#[tokio::test]
+async fn program_status_is_daemon_owned_across_detach_resume_and_older_contracts() -> TestResult {
+  use ctmux_proto::{BlockReason, ProgramState};
+
+  let _test_guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 4096, 1024);
+  let session = create_shell_session(
+    &socket,
+    "status",
+    r"printf '\033]7501;state=working:app=codex\033\\'
+      IFS= read -r next
+      printf '\033]7501;state=blocked:id=startup/trust:kind=permission\007'
+      IFS= read -r next
+      printf '\033]7501;state=done:app=codex\007\033]133;A\007'
+      IFS= read -r next",
+  )
+  .await?;
+  let id = &session.session_id;
+  let inspection = wait_for_shell_state_matching(&socket, id, |state| {
+    state
+      .program_status
+      .as_ref()
+      .and_then(|s| s.primary())
+      .is_some_and(|r| r.state == ProgramState::Working)
+  })
+  .await?;
+  let mut old = attach_before_program_status(&socket, id).await?;
+
+  let (mut owner, attached) = attach_session(&socket, id, None, true, false).await?;
+  let ServerMessage::Attached {
+    shell_state,
+    attachment_token,
+    ..
+  } = attached
+  else {
+    return Err("missing attachment".into());
+  };
+  assert_eq!(shell_state.program_status, inspection.program_status);
+  let advance = ClientMessage::Input {
+    data: b"next\n".to_vec(),
+  };
+  write_frame(&mut owner, &advance).await?;
+  let blocked = loop {
+    if let ServerMessage::ShellStateChanged { state } = presented_message(&mut owner).await?
+      && let Some(status) = state.program_status
+      && status
+        .primary()
+        .is_some_and(|r| r.kind == Some(BlockReason::Permission))
+    {
+      assert_eq!(status.app_for(status.primary().unwrap()), Some("codex"));
+      break state.observed_sequence;
+    }
+  };
+  loop {
+    if let ServerMessage::ShellStateChanged { state } = presented_message(&mut old).await? {
+      assert!(state.program_status.is_none());
+      if state.observed_sequence >= blocked {
+        break;
+      }
+    }
+  }
+  drop(old);
+  write_frame(&mut owner, &advance).await?;
+  drop(owner);
+  let result = wait_for_shell_state_matching(&socket, id, |state| {
+    state
+      .program_status
+      .as_ref()
+      .is_some_and(|s| s.records.len() == 1 && s.records[0].state == ProgramState::Done)
+  })
+  .await?;
+  let (mut resumed, attached) =
+    resume_attachment(&socket, id, &attachment_token, Some(blocked)).await?;
+  let ServerMessage::Attached { shell_state, .. } = attached else {
+    return Err("missing resume snapshot".into());
+  };
+  assert_eq!(shell_state.program_status, result.program_status);
+  assert_eq!(shell_state.program_status.unwrap().completion_count, 1);
+  write_frame(&mut resumed, &advance).await?;
+  wait_for_session_end(&mut resumed).await?;
+  wait_for_daemon_exit(daemon, "status fixture did not exit").await
+}
+
+#[tokio::test]
+async fn program_status_feature_probe_is_answered_without_a_viewer() -> TestResult {
+  let _test_guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 4096, 1024);
+  let session = create_shell_session(&socket, "probe", r#"
+    stty -echo -icanon min 0 time 10
+    expected=$(printf '\033]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\033\\')
+    printf '\033]7501;?\033\\'
+    reply=$(dd bs=1 count="${#expected}" 2>/dev/null)
+    stty sane
+    if [ "$reply" = "$expected" ]; then
+      printf '\033]7501;state=done:app=probe\007'
+    else
+      printf '\033]7501;state=error:app=probe\007'
+    fi
+    IFS= read -r next"#).await?;
+  let result = wait_for_shell_state_matching(&socket, &session.session_id, |state| {
+    state
+      .program_status
+      .as_ref()
+      .is_some_and(|s| s.completion_count == 1)
+  })
+  .await?;
+  kill_shell_session(&socket, &session.session_id).await?;
+  wait_for_daemon_exit(daemon, "probe fixture did not exit").await?;
+  assert_eq!(
+    result.program_status.unwrap().primary().unwrap().state,
+    ctmux_proto::ProgramState::Done
+  );
+  Ok(())
+}
+
+#[tokio::test]
+async fn event_stream_is_negotiated_read_only_and_starts_with_existing_approvals() -> TestResult {
+  use ctmux_proto::{
+    CONTRACT_V1_5_30, EventScope, EventTopic, ProgramState, SubscriptionEvent as Event,
+  };
+
+  let _guard = pty_test_lock().await;
+  let dir = TestDirectory::new();
+  let socket = dir.path.join("s");
+  let daemon = spawn_daemon(&socket, 4096, 1024);
+  let job = create_shell_session(
+    &socket, "work",
+    r"printf 'private-output\033]7501;state=blocked:id=publish:kind=permission\007'; IFS= read -r answer",
+  ).await?;
+  wait_for_shell_state_matching(&socket, "work", |s| {
+    s.program_status
+      .as_ref()
+      .and_then(|s| s.primary())
+      .is_some_and(|r| r.state == ProgramState::Blocked)
+  })
+  .await?;
+  let request = |topics| ClientMessage::SubscribeEvents {
+    scope: EventScope::Session {
+      session: "work".into(),
+    },
+    topics,
+  };
+  for (version, topics) in [
+    (CONTRACT_V1_5_30, vec![EventTopic::Status]),
+    (PROTOCOL_VERSION, vec![]),
+    (
+      PROTOCOL_VERSION,
+      vec![EventTopic::Status, EventTopic::Status],
+    ),
+  ] {
+    assert!(matches!(
+      historical_view_request(&socket, version, request(topics)).await?,
+      ServerMessage::Error {
+        code: ErrorCode::InvalidRequest,
+        ..
+      }
+    ));
+  }
+  let mut stream = historical_connection(&socket, PROTOCOL_VERSION).await?;
+  write_frame(&mut stream, &request(vec![EventTopic::Status])).await?;
+  for seq in 1..=3 {
+    let ServerMessage::Event { frame } = required_message(&mut stream).await? else {
+      return Err("expected event snapshot".into());
+    };
+    assert_eq!(frame.seq, seq);
+    match (seq, frame.event.as_ref()) {
+      (1, Event::SnapshotBegin) | (3, Event::SnapshotEnd) => {}
+      (
+        2,
+        Event::TerminalSnapshot {
+          session_id,
+          terminal_id,
+          program_status: Some(status),
+          presence: None,
+          ..
+        },
+      ) => {
+        assert_eq!(session_id, &job.session_id);
+        assert_eq!(terminal_id, &job.terminal_id);
+        assert_eq!(status.primary().unwrap().id.as_deref(), Some("publish"));
+        assert_eq!(status.primary().unwrap().state, ProgramState::Blocked);
+        let json = serde_json::to_string(&frame)?;
+        for field in [
+          "private-output",
+          "command_line",
+          "running_command",
+          "attachment_token",
+          "history_manifest",
+        ] {
+          assert!(!json.contains(field));
+        }
+      }
+      _ => return Err("unexpected snapshot event".into()),
+    }
+  }
+  let ServerMessage::SessionClients { sessions } =
+    topology_request(&socket, ClientMessage::ListSessionClients).await?
+  else {
+    return Err("expected session usage".into());
+  };
+  assert_eq!(sessions[0].unused(), Some(true));
+  write_frame(
+    &mut stream,
+    &ClientMessage::Input {
+      data: b"yes\n".to_vec(),
+    },
+  )
+  .await?;
+  assert!(matches!(
+    required_message(&mut stream).await?,
+    ServerMessage::Error {
+      code: ErrorCode::InvalidRequest,
+      ..
+    }
+  ));
+  kill_shell_session(&socket, &job.session_id).await?;
+  wait_for_daemon_exit(daemon, "event subscriber kept the daemon alive").await
 }

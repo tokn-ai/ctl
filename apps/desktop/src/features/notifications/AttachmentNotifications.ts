@@ -2,7 +2,7 @@ import type { AttachmentViewState, NotificationAction, SshConnectionTarget } fro
 import { message } from "../i18n/messages";
 import { COMMAND_IDS, INTERNAL_COMMAND_IDS } from "../commands/commandIds";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
-import { attachmentFeedback } from "../attachment/attachmentFeedback";
+import { attachmentFeedback, inputRequestDescription } from "../attachment/attachmentFeedback";
 import { canAutomaticallyRecoverAttachment } from "../attachment/attachmentRecovery";
 import type { TerminalLocation } from "../terminal/terminalLocation";
 import type { NotificationStore } from "./NotificationStore";
@@ -134,6 +134,14 @@ export class AttachmentNotifications {
         }, { toast: !recovering, preserve_attention: !escalate });
       }
     }
+    const input_key = `input_request:${key}`;
+    const pending = state.input_lease.input_control?.pending;
+    if (state.phase === "attached" && state.input_lease.owned_by_client && pending) {
+      this.store.report(input_key, {
+        severity: "warning", title: inputRequestDescription(pending),
+        message: message("pane.input_keep_hint"), source, actions: [jump],
+      });
+    } else this.store.resolve(input_key);
     const notice_key = `session_notice:${key}`;
     if (state.phase === "attached" && state.message && state.message_kind === "input_rejected") {
       // Each failed input creates a new message. Keep a dismissed warning
@@ -172,6 +180,7 @@ export class AttachmentNotifications {
     this.sources.delete(entry.key);
     this.store.report(`attachment:${entry.key}`, null);
     this.store.report(`session_notice:${entry.key}`, null);
+    this.store.resolve(`input_request:${entry.key}`);
     this.store.report(`history:${entry.key}`, null);
   }
 

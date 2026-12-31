@@ -114,7 +114,10 @@ Task routing appends the fixed `--service task` arguments on either platform.
 An ordinary attaching client requests input only when no other attachment owns
 it. It does not resize an existing PTY. A client must explicitly request the
 layout lease before its terminal size is applied, so a small secondary client
-cannot disturb an established desktop layout.
+cannot disturb an established desktop layout. A separate
+[one-shot input request](ctmux-protocol.md#pane-input-in-1534) targets an
+exact terminal ID. It can write while a viewer owns input, leaves ownership
+unchanged and supports an atomic check for an unheld input lease.
 
 ## Desktop client boundary
 
@@ -701,6 +704,14 @@ changed runs outside the terminal lock. It keeps the full raw journal.
 A heartbeat can reuse the previous
 scrollback byte count across proven row overwrites. The desktop only samples
 xterm history for the session shown in the open statistics panel.
+
+The daemon observes [OSC 7501 program status](program-status.md) alongside
+the live terminal parser, including when no client is attached. Each terminal
+has its own bounded records. A status change shares a shell-state revision
+and raw output boundary with any screen mode change in the same read.
+The CLI, TUI and Desktop consume those snapshots. Desktop workers may add
+local status or metrics while the pane is open. These reports never enter
+the daemon's records, shell integrations or durable workspace.
 
 The desktop also tracks a visible AVT grid from a compatible checkpoint
 through foreground and background writes. It holds up to 65,536 cells and

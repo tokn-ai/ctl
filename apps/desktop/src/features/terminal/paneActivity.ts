@@ -1,10 +1,13 @@
-import type { ShellStateSummary } from "../../lib/types";
-import type { ActivityHints, ActivitySource } from "./activityReader";
+import type { ProgramStatus, ProgramStatusRecord, ShellStateSummary } from "../../lib/types";
+import { consumeProgramStatus, type ActivityHints, type ActivitySource } from "./activityReader";
 import { extensions } from "./extensions";
 import type { ActivityManifest, ScreenRegion, TabActivity, UnreadPolicy } from "./extensions/api";
 import type { Signals, WorkerResult, WorkerUpdate } from "./extensions/messages";
 import { activity_retry_ms, activityWorkers, type ActivityWorkerPool, type WorkerPort } from "./extensions/workerPool";
 import { foregroundExtension } from "./foregroundExtension";
+import {
+  combinedActivity, matchesProgram, nativeActivity, primaryStatus, programActivity, sameStatus, supplementalExtension,
+} from "./programStatus";
 import type { PaneUpdate } from "./TabActivityContext";
 
 interface Frame {
@@ -45,7 +48,13 @@ export class PaneActivity {
   private signal_match?: ActivityManifest;
   private active?: Activation;
   private probe?: Activation;
+  // The worker owns only its local indicator. A restart, release or timeout
+  // must never clear a native record or turn a replay into a completion.
   private activity: TabActivity | null = null;
+  private native?: ProgramStatusRecord;
+  private native_indicator: TabActivity | null = null;
+  private displayed: TabActivity | null = null;
+  private completion_count?: number;
   private readonly queue: Frame[] = [];
   private pending?: Frame;
   private batch_timer?: ReturnType<typeof setTimeout>;
@@ -72,9 +81,15 @@ export class PaneActivity {
   }
 
   private update(activity: TabActivity | null, unread?: boolean) {
-    const changed = this.activity !== activity;
-    if (!changed && unread === undefined) return;
     this.activity = activity;
+    this.present(this.native ? undefined : unread);
+  }
+
+  private present(unread?: boolean) {
+    const activity = combinedActivity(this.native_indicator, this.activity);
+    const changed = this.displayed !== activity;
+    if (!changed && unread === undefined) return;
+    this.displayed = activity;
     try {
       this.publish({ pane: this.pane, activity: changed ? activity : undefined, unread });
     } catch {
@@ -88,7 +103,17 @@ export class PaneActivity {
     this.next_sample = 0;
   }
 
+  /** Seed the token immediately. A pending attach snapshot can be held back
+   * until its observed sequence is visible, even across multiple replay frames. */
+  beginAttachment(status: ProgramStatus | undefined) {
+    this.reset();
+    this.completion_count = status?.completion_count;
+  }
+
   reset() {
+    this.native = undefined;
+    this.native_indicator = null;
+    this.completion_count = undefined;
     this.shell = null;
     this.foreground = null;
     this.signal_match = undefined;
@@ -98,6 +123,11 @@ export class PaneActivity {
   }
 
   private deactivate() {
+    this.closeWorkers();
+    this.update(null);
+  }
+
+  private closeWorkers() {
     this.cancelSample();
     clearTimeout(this.batch_timer);
     this.batch_timer = undefined;
@@ -107,7 +137,6 @@ export class PaneActivity {
     previous?.port.close();
     this.probe?.port.close();
     this.probe = undefined;
-    this.update(null);
   }
 
   private fallback(live: boolean) {
@@ -134,43 +163,69 @@ export class PaneActivity {
     if (port) return { app, port, skip_screen: false };
   }
 
-  private activate(app: ActivityManifest) {
-    this.setActive(this.open(app));
-    // Process metadata can lag a repaint. Retract only this pane's dot.
-    if (this.active) this.update(null, false);
-  }
-
-  private setShell(shell: ShellStateSummary | null) {
-    if (this.shell === shell) return;
+  private setShell(shell: ShellStateSummary | null, live = true) {
+    if (this.shell === shell) return false;
     const previous = this.shell;
     this.shell = shell;
+    const status = shell?.program_status;
+    const completed = live && status && this.completion_count !== undefined
+      && status.completion_count !== this.completion_count;
+    if (status) this.completion_count = status.completion_count;
+    let record = primaryStatus(status);
+    // Completed records remain inspectable after exit. They must not silence
+    // ordinary output or claim another program's screen on this terminal.
+    if (record && (record.state === "done" || record.state === "error")
+      && !matchesProgram(foregroundExtension(shell, this.registered), record.app)) record = undefined;
+    const changed = !sameStatus(this.native, record);
+    const switched = record?.app !== this.native?.app || record?.state !== this.native?.state
+      || record?.id !== this.native?.id || record?.kind !== this.native?.kind;
+    if (changed) {
+      this.native = record;
+      this.native_indicator = record ? nativeActivity(record, this.registered) : null;
+      if (switched) this.activity = null;
+    }
+    const previousWorker = this.active;
     // An OSC-confirmed application may precede the OS process observation.
-    // A new cwd or output sequence alone does not signal a change of program.
-    if (previous && shell && previous.foreground_process_name === shell.foreground_process_name
-      && previous.running_command === shell.running_command && previous.prompt_phase === shell.prompt_phase
-      && previous.shell_type === shell.shell_type) return;
-    const app = foregroundExtension(shell, this.registered);
+    // A new cwd, percentage or output sequence alone does not change workers.
+    if (switched || !previous || !shell || previous.foreground_process_name !== shell.foreground_process_name
+      || previous.running_command !== shell.running_command || previous.prompt_phase !== shell.prompt_phase
+      || previous.shell_type !== shell.shell_type) {
+      const app = supplementalExtension(record, foregroundExtension(shell, this.registered), this.registered);
+      this.selectWorker(app, switched);
+    }
+    // Publish once, after selecting the worker. A late process observation
+    // can retract a speculative dot. A native clear never retracts a result.
+    const activated = !switched && !record && this.active && this.active !== previousWorker;
+    const started = (switched && this.native_indicator) || activated;
+    this.present(completed ? true : started ? false : undefined);
+    return completed;
+  }
+
+  private selectWorker(app: ActivityManifest | null, restart: boolean) {
     if (app !== this.selected) this.retry_after = 0;
     this.signal_match = undefined;
     this.foreground = app;
-    if (this.active?.app === app) return;
-    if (app && this.probe?.app === app) {
+    if (!restart && this.active?.app === app) return;
+    this.activity = null;
+    if (!restart && app && this.probe?.app === app) {
       // Metadata caught up while the worker was checking its first signal.
       this.active?.port.close();
       this.setActive(this.probe);
       this.probe = undefined;
-      this.update(null, false);
       return;
     }
     this.queue.length = 0;
-    this.deactivate();
-    if (app && !this.retry_after) this.activate(app);
+    this.closeWorkers();
+    if (app && !this.retry_after) this.setActive(this.open(app));
   }
 
   syncShell(shell: ShellStateSummary | null, source: ActivitySource | undefined) {
     const previous = this.active;
+    const had_native = !!this.native;
     this.setShell(shell);
-    if (this.active && this.active !== previous) this.enqueue({ source, live: false });
+    // On a native clear wait for fresh output before inferring anything from
+    // a screen that can still contain the previous turn.
+    if (this.active && this.active !== previous && (!had_native || this.native)) this.enqueue({ source, live: false });
   }
 
   /** A reveal can overtake a new extension's request for a different
@@ -182,7 +237,13 @@ export class PaneActivity {
 
   observe(shell: ShellStateSummary | null, source: ActivitySource | undefined, live: boolean) {
     const hints = source?.takeHints();
-    this.setShell(shell);
+    if (this.setShell(shell, live)) live = false;
+    if (hints && this.completion_count !== undefined && consumeProgramStatus(hints) && !hints.size) {
+      // The snapshot may be queued after this output event. Wait for it
+      // before sampling a screen that may still describe a cleared turn.
+      if (!this.native) return;
+      live = false;
+    }
     if (this.retry_after && performance.now() >= this.retry_after) this.retry_after = 0;
     if (!hints || this.retry_after) return this.enqueue({ source, live });
 
@@ -245,7 +306,10 @@ export class PaneActivity {
     // A self-identifying signal can precede the OS foreground transition.
     // Keep the current indicator until the candidate worker confirms a match.
     if (frame.candidate && frame.candidate !== this.active?.app) this.probe = this.open(frame.candidate);
-    if (!this.probe && !this.active && this.selected && !this.retry_after) this.activate(this.selected);
+    if (!this.probe && !this.active && this.selected && !this.retry_after) {
+      this.setActive(this.open(this.selected));
+      if (this.active) this.update(null, false);
+    }
     const active = this.probe ?? this.active;
     if (!active) {
       if (frame.live && this.selected?.unread_on_failure !== false) this.update(null, true);
@@ -298,7 +362,7 @@ export class PaneActivity {
         active.last_screen = { lines, live };
       }
       this.pending = frame;
-      active.port.send({ kind: "screen", lines }, (result) => this.receive(active, frame, result, false));
+      active.port.send({ kind: "screen", lines, native_state: this.native?.state }, (result) => this.receive(active, frame, result, false));
     } catch {
       this.fallback(live);
     }
@@ -351,10 +415,13 @@ export class PaneActivity {
     const initial = active.policy === undefined;
     active.policy = result.policy;
     active.skip_screen = result.screen === "skip";
-    const activity = result.activity === undefined ? this.activity : result.activity;
+    const reported = result.program_status
+      ? programActivity({ extension_id: active.app.id, name: active.app.name }, result.program_status)
+      : result.activity;
+    const activity = reported === undefined ? this.activity : reported;
     const notify = frame.live && (result.policy === "output" && (signal || initial)
       || result.policy === "completion" && result.completed);
-    const started = result.activity && result.activity.kind !== "metric";
+    const started = reported && reported.kind !== "metric";
     this.update(activity, notify ? true : started ? false : undefined);
     if (result.released) {
       this.signal_match = undefined;

@@ -22,6 +22,15 @@ describe("server view geometry", () => {
     ]);
   });
 
+  it("keeps divider paths and swap targets in the grid when an overlay covers them", () => {
+    const layered: ViewLayout = { kind: "layers", tiled: layout, detached: ["e"],
+      floating: [{ terminal_id: "d", bounds: { left: 0, top: 0, width: 100, height: 100 } }] };
+    const covered = [...panes, { ...panes[0], terminal_id: "d", width: 100 }];
+    expect(viewDividers(layered, covered)).toEqual(viewDividers(layout, panes));
+    expect(swapPanes(layered, "a", "c")).toEqual({ ...layered, tiled: swapPanes(layout, "a", "c") });
+    expect(viewDividers({ ...layered, tiled: null }, covered)).toEqual([]);
+  });
+
   it("balances a nested pair within its own span and counts its inner gap toward the parent", () => {
     const nested: ViewLayout = {
       kind: "split", axis: "horizontal", children: [

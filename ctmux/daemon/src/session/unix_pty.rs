@@ -47,6 +47,11 @@ impl UnixPty {
     Ok(Self { master })
   }
 
+  /// One best-effort nonblocking write, bypassing the input writer's poll loop.
+  pub(super) fn try_reply(&self, reply: &[u8]) {
+    let _ = (&self.master).write(reply);
+  }
+
   pub(super) fn try_clone_reader(&self) -> io::Result<File> {
     self.master.try_clone()
   }
@@ -230,6 +235,10 @@ impl UnixChild {
 
   pub(super) fn hangup(&self) -> io::Result<()> {
     self.signal(Signal::HUP)
+  }
+
+  pub(super) fn force_kill(&self) -> io::Result<()> {
+    self.signal(Signal::KILL)
   }
 
   /// Worker creation failed before any thread could own the child.

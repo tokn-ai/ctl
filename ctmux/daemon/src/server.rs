@@ -1,7 +1,7 @@
 use crate::history_snapshot::PhysicalHistory;
 use crate::session::{
-  AttachSnapshot, AttachmentRegistration, LiveDelivery, PaneMoveError, SessionControlError,
-  SessionEvent, SessionManager, SessionManagerError, Terminal,
+  AttachSnapshot, AttachmentRegistration, InputAction, LiveDelivery, PaneMoveError,
+  SessionControlError, SessionEvent, SessionManager, SessionManagerError, Terminal,
 };
 use crate::workspace_runtime::Workspace;
 use ctmux_core::JournalError;
@@ -12,9 +12,9 @@ use ctmux_ipc::{
   read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
-  ARCHIVE_CHUNK_BYTES, ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind,
-  MAX_ARCHIVE_TRANSFER_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServerMessage,
-  ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes,
+  ARCHIVE_CHUNK_BYTES, ClientMessage, CodecError, ErrorCode, FrameReader, HistoryCompression,
+  LeaseKind, MAX_ARCHIVE_TRANSFER_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
+  ServerMessage, ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes,
   read_sized_frame, supports_incremental_history,
 };
 use std::collections::VecDeque;
@@ -43,6 +43,7 @@ pub use hotreload::run_inherited;
 mod admission;
 use admission::{MutationKind, MutationPermit, RestartCoordinator, RestartCoordinatorError};
 
+mod events;
 mod history_delta;
 mod history_write;
 mod state_delivery;
@@ -1168,8 +1169,42 @@ async fn handle_session_request(
       )
       .await?;
     }
+    ClientMessage::SubscribeEvents { scope, topics } => {
+      return events::serve(stream, &sessions, protocol_version, scope, topics).await;
+    }
+    ClientMessage::SendPane {
+      terminal_id,
+      data,
+      if_idle,
+    } => {
+      handle_pane_send(
+        &mut stream,
+        sessions,
+        &restart,
+        terminal_id,
+        data,
+        if_idle,
+        protocol_version,
+      )
+      .await?;
+    }
+    ClientMessage::CapturePane {
+      session,
+      lines,
+      join_wrapped,
+    } => {
+      handle_capture_pane(
+        &mut stream,
+        sessions,
+        session,
+        lines,
+        join_wrapped,
+        protocol_version,
+      )
+      .await?;
+    }
     ClientMessage::GetShellState { session } => {
-      handle_shell_state_request(&mut stream, &sessions, session).await?;
+      handle_shell_state_request(&mut stream, &sessions, session, protocol_version).await?;
     }
     request => {
       return handle_view_request(stream, sessions, restart, request, protocol_version).await;
@@ -1210,7 +1245,10 @@ async fn send_session_archive(
       return Ok(());
     }
   };
-  let data = match workspace.archive(sessions, id).await {
+  let data = match workspace
+    .archive(sessions, id, ctmux_proto::supports_pane_lifecycle(version))
+    .await
+  {
     Ok(data) if data.len() <= MAX_ARCHIVE_TRANSFER_BYTES => data,
     Ok(_) => {
       send_error(
@@ -1254,6 +1292,7 @@ async fn send_session_archive(
         data: chunk.to_vec(),
       },
       version,
+      HistoryCompression::None,
     )
     .await?;
   }
@@ -1284,6 +1323,130 @@ async fn handle_rename_session_request(
     Some(Err(error)) => send_session_manager_error(stream, &error).await?,
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
   }
+  Ok(())
+}
+
+async fn handle_pane_send(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  restart: &RestartCoordinator,
+  terminal_id: String,
+  data: ctmux_proto::PaneInput,
+  if_idle: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_send(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane input requires contract 1.5.34",
+    )
+    .await?;
+  } else if !data.is_valid() {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      &format!(
+        "pane input must contain 1 to {} UTF-8 bytes",
+        ctmux_proto::MAX_PANE_INPUT_BYTES
+      ),
+    )
+    .await?;
+  } else {
+    match restart
+      .run_blocking_while_accepting(MutationKind::Other, move || {
+        sessions.send_pane(&terminal_id, data.0.as_bytes(), if_idle)?;
+        Ok(ctmux_proto::PaneSent {
+          terminal_id,
+          bytes_written: data.0.len(),
+        })
+      })
+      .await?
+    {
+      Some(Ok(receipt)) => write_data_frame(stream, &ServerMessage::PaneSent { receipt }).await?,
+      Some(Err(error)) => send_session_manager_error(stream, &error).await?,
+      None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+    }
+  }
+  Ok(())
+}
+
+async fn handle_capture_pane(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  session: String,
+  lines: Option<u16>,
+  join_wrapped: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_capture(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane capture requires contract 1.5.33",
+    )
+    .await?;
+  } else if lines.is_some_and(|n| !(1..=ctmux_proto::MAX_CAPTURE_LINES).contains(&n)) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "capture lines must be between 1 and 10000",
+    )
+    .await?;
+  } else {
+    let result = tokio::task::spawn_blocking(move || {
+      sessions
+        .resolve(&session)
+        .map(|terminal| terminal.capture_pane(lines, join_wrapped))
+    })
+    .await?;
+    match result {
+      Ok(capture) => tokio::time::timeout(
+        Duration::from_secs(30),
+        write_data_frame(stream, &ServerMessage::PaneCaptured { capture }),
+      )
+      .await
+      .map_err(io::Error::from)??,
+      Err(error) => send_session_manager_error(stream, &error).await?,
+    }
+  }
+  Ok(())
+}
+
+async fn handle_pane_edit(
+  stream: &mut Stream,
+  sessions: &SessionManager,
+  restart: &RestartCoordinator,
+  edit: ctmux_proto::PaneEdit,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_lifecycle(protocol_version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane edits require contract 1.5.32",
+    )
+    .await?;
+    return Ok(());
+  }
+  let manager = sessions.clone();
+  let workspace = restart.workspace.clone();
+  match restart
+    .run_blocking_while_accepting(MutationKind::Other, move || {
+      manager.edit_pane_and_save(edit, || {
+        workspace.map_or(Ok(()), |store| store.flush(&manager))
+      })
+    })
+    .await?
+  {
+    Some(Ok(receipt)) => {
+      write_data_frame(stream, &ServerMessage::PaneEdited { receipt }).await?;
+    }
+    Some(Err(PaneMoveError::Control(error))) => send_control_error(stream, &error).await?,
+    Some(Err(PaneMoveError::Manager(error))) => send_session_manager_error(stream, &error).await?,
+    None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+  }
+
   Ok(())
 }
 
@@ -1319,6 +1482,9 @@ async fn handle_view_request(
         .await?
         .unwrap_or_else(|| Err(draining_view_error()));
       write_view_result(&mut stream, result, protocol_version).await?;
+    }
+    ClientMessage::EditPane { edit } => {
+      handle_pane_edit(&mut stream, &sessions, &restart, *edit, protocol_version).await?;
     }
     ClientMessage::PromoteTerminal { terminal_id, name } => {
       let result = restart
@@ -1396,6 +1562,31 @@ fn view_for_contract(
   mut view: ctmux_proto::ViewInfo,
   protocol_version: ctl_core::protocol::ProtocolVersion,
 ) -> ctmux_proto::ViewInfo {
+  if !ctmux_proto::supports_pane_lifecycle(protocol_version)
+    && let ctmux_proto::ViewLayout::Layers { tiled, .. } = &view.layout
+  {
+    // Older clients know only a nonempty split tree. Show the grid, or
+    // one full-size member if the session has no grid.
+    view.layout = tiled
+      .as_deref()
+      .cloned()
+      .unwrap_or_else(|| ctmux_proto::ViewLayout::Terminal {
+        terminal_id: view
+          .zoomed_terminal_id
+          .clone()
+          .unwrap_or_else(|| view.terminals[0].terminal_id.clone()),
+      });
+    view
+      .terminals
+      .retain(|terminal| view.layout.contains_terminal(&terminal.terminal_id));
+    view.panes = view
+      .layout
+      .pane_geometry(&view.canvas_size)
+      .unwrap_or_default();
+    view.zoomed_terminal_id = view
+      .zoomed_terminal_id
+      .filter(|id| view.layout.contains_terminal(id));
+  }
   if !ctmux_proto::supports_view_zoom(protocol_version) {
     view.zoomed_terminal_id = None;
   }
@@ -1435,7 +1626,7 @@ async fn handle_kill_terminal_request(
   terminal_id: &str,
 ) -> Result<(), ConnectionError> {
   match restart.run_while_accepting(|| {
-    let terminal = sessions.resolve(terminal_id)?;
+    let terminal = sessions.resolve_for_kill(terminal_id)?;
     if terminal.info().terminal_id != terminal_id {
       return Ok(None);
     }
@@ -1629,10 +1820,24 @@ async fn handle_create_session_request(
   Ok(())
 }
 
+fn shell_state_for_contract(
+  mut state: ShellState,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> ShellState {
+  if ctmux_proto::supports_program_status(version) {
+    // An empty set tells clients the daemon is the source of native reports.
+    state.program_status.get_or_insert_default();
+  } else {
+    state.program_status = None;
+  }
+  state
+}
+
 async fn handle_shell_state_request(
   stream: &mut Stream,
   sessions: &SessionManager,
   session: String,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
 ) -> Result<(), ConnectionError> {
   match sessions.resolve(&session) {
     Ok(session) => {
@@ -1640,7 +1845,10 @@ async fn handle_shell_state_request(
         stream,
         &ServerMessage::ShellStateResponse {
           session: session.info(),
-          shell_state: session.shell_state_for_inspection(),
+          shell_state: shell_state_for_contract(
+            session.shell_state_for_inspection(),
+            protocol_version,
+          ),
         },
       )
       .await?;
@@ -1707,6 +1915,17 @@ struct PreparedAttachment {
 }
 
 impl PreparedAttachment {
+  fn watch_input(&mut self, handoff: bool) -> watch::Receiver<()> {
+    // A handoff can finish while the initial PTY snapshot is being built.
+    // Subscribe before re-reading the lease to avoid a lost update.
+    let updates = self.session.subscribe_input_leases();
+    self.attachment_leases.input = self.session.take_input_update(&self.attachment_id);
+    if !handoff {
+      self.attachment_leases.input.input_control = None;
+    }
+    updates
+  }
+
   fn guard(&self, reconnect_grace: Duration) -> AttachmentGuard {
     AttachmentGuard {
       session: Arc::clone(&self.session),
@@ -1728,11 +1947,13 @@ fn prepare_attachment(
   // `subscribe_events` reports that fact instead of returning a permanently
   // silent receiver.
   let events = session.subscribe_events()?;
-  let registration = session.create_peer_attachment(
-    request.request_input_lease,
-    request.request_layout_lease,
-    request.peer.clone(),
-  );
+  let registration = session
+    .create_peer_attachment(
+      request.request_input_lease,
+      request.request_layout_lease,
+      request.peer.clone(),
+    )
+    .ok_or(None)?;
   let shell_state_updates = session.subscribe_shell_state();
   Ok(prepared_attachment(
     session,
@@ -1800,7 +2021,7 @@ fn prepared_attachment(
 
 async fn handle_attach(
   mut stream: Stream,
-  attachment: PreparedAttachment,
+  mut attachment: PreparedAttachment,
   request: AttachParameters,
   restart: Arc<RestartCoordinator>,
   permit: MutationPermit,
@@ -1833,8 +2054,10 @@ async fn handle_attach(
   else {
     return Ok(());
   };
+  let input_handoff = ctmux_proto::supports_input_handoff(request.protocol_version);
+  let input_lease_updates = attachment.watch_input(input_handoff);
   let initial_shell_state = shell_state_for_attachment(
-    snapshot.shell_state.clone(),
+    shell_state_for_contract(snapshot.shell_state.clone(), request.protocol_version),
     request.request_command_line && attachment.attachment_leases.input.owned_by_client,
     request.request_running_command && attachment.attachment_leases.input.owned_by_client,
   );
@@ -1859,6 +2082,10 @@ async fn handle_attach(
     return Ok(());
   }
   attachment_guard.preserve_on_drop = true;
+  attachment.session.mark_attached(
+    &attachment.attachment_token,
+    attachment.attachment_generation,
+  );
 
   let io = AttachmentIo {
     reader: FrameReader::new(reader),
@@ -1871,6 +2098,8 @@ async fn handle_attach(
     view_updates: attachment.view_updates,
     layout_lease_updates: attachment.layout_lease_updates,
     layout_lease_status: attachment.attachment_leases.layout,
+    input_lease_updates,
+    input_lease_status: attachment.attachment_leases.input,
     sent_sequence,
     checkpoint_geometry_revision,
     shell_state_revision: initial_shell_state.revision,
@@ -1987,6 +2216,8 @@ struct LiveAttachment {
   view_updates: watch::Receiver<Option<ctmux_proto::ViewInfo>>,
   layout_lease_updates: watch::Receiver<()>,
   layout_lease_status: ctmux_proto::LeaseStatus,
+  input_lease_updates: watch::Receiver<()>,
+  input_lease_status: ctmux_proto::LeaseStatus,
   sent_sequence: u64,
   /// Internal ordering for geometry changes represented by the last checkpoint.
   checkpoint_geometry_revision: Option<u64>,
@@ -2006,6 +2237,7 @@ struct LiveAttachment {
 struct HistoryRequest {
   snapshot_id: String,
   baseline_hash: Option<String>,
+  compression: HistoryCompression,
   offset: u64,
   max_bytes: u64,
 }
@@ -2273,25 +2505,16 @@ async fn drive_attachment(
     // Give the terminal event queue bounded progress even when incoming
     // heartbeats are continuously ready. Process only one queued event here
     // so presentation acknowledgements still get a turn during heavy output.
-    let queued_event = match driver.attachment.events.try_recv() {
-      Ok(event) => Some(Ok(event)),
-      Err(broadcast::error::TryRecvError::Closed) => Some(Err(broadcast::error::RecvError::Closed)),
-      Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
-        Some(Err(broadcast::error::RecvError::Lagged(skipped)))
-      }
-      Err(broadcast::error::TryRecvError::Empty) => None,
-    };
-    if let Some(event) = queued_event
+    if let Some(event) = driver.queued_event()
       && !driver.process_session_event(&mut io.writer, event).await?
     {
       return Ok(AttachmentExit::Disconnected);
     }
     // Like terminal events, shared view metadata gets one bounded turn even
     // while presentation acknowledgements or history requests stay ready.
-    if !driver.send_pending_metadata(&mut io.writer).await? {
-      return Ok(AttachmentExit::Disconnected);
-    }
-    if driver.send_session_end_if_drained(&mut io.writer).await? {
+    if !driver.send_pending_metadata(&mut io.writer).await?
+      || driver.send_session_end_if_drained(&mut io.writer).await?
+    {
       return Ok(AttachmentExit::Disconnected);
     }
     let output_flush_at = driver.output_flush_at.unwrap_or(driver.deadline);
@@ -2299,7 +2522,11 @@ async fn drive_attachment(
       biased;
       () = sleep_until(driver.deadline) => return Ok(AttachmentExit::Disconnected),
       changed = io.superseded.changed() => {
-        let _ = changed;
+        // Dropping the registration permanently revokes this transport.
+        // An ordinary generation change leaves its replacement in charge.
+        if changed.is_err() {
+          let _ = write_before_deadline(&mut io.writer, &ServerMessage::Detached, driver.deadline).await;
+        }
         return Ok(AttachmentExit::Superseded);
       }
       () = sleep_until(output_flush_at), if driver.output_flush_at.is_some() => {
@@ -2348,6 +2575,11 @@ async fn drive_attachment(
       }
       changed = driver.attachment.layout_lease_updates.changed(), if ctmux_proto::supports_layout_lease_notifications(driver.attachment.protocol_version) && driver.pending_session_end.is_none() => {
         if changed.is_err() || !driver.send_layout_lease_update(&mut io.writer).await? {
+          return Ok(AttachmentExit::Disconnected);
+        }
+      }
+      changed = driver.attachment.input_lease_updates.changed(), if ctmux_proto::supports_input_handoff(driver.attachment.protocol_version) && driver.pending_session_end.is_none() => {
+        if changed.is_err() || !driver.send_input_lease_update(&mut io.writer).await? {
           return Ok(AttachmentExit::Disconnected);
         }
       }
@@ -2405,12 +2637,32 @@ impl ControlEffect {
 }
 
 impl AttachmentDriver {
+  fn queued_event(&mut self) -> Option<Result<SessionEvent, broadcast::error::RecvError>> {
+    use broadcast::error::{RecvError, TryRecvError};
+    match self.attachment.events.try_recv() {
+      Ok(event) => Some(Ok(event)),
+      Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
+      Err(TryRecvError::Lagged(skipped)) => Some(Err(RecvError::Lagged(skipped))),
+      Err(TryRecvError::Empty) => None,
+    }
+  }
+
   async fn send_pending_metadata(
     &mut self,
     writer: &mut OwnedWriteHalf,
   ) -> Result<bool, ConnectionError> {
     if self.pending_session_end.is_some() {
       return Ok(true);
+    }
+    if ctmux_proto::supports_input_handoff(self.attachment.protocol_version)
+      && self
+        .attachment
+        .input_lease_updates
+        .has_changed()
+        .unwrap_or(false)
+      && !self.send_input_lease_update(writer).await?
+    {
+      return Ok(false);
     }
     if ctmux_proto::supports_view_zoom(self.attachment.protocol_version)
       && self.attachment.view_updates.has_changed().unwrap_or(false)
@@ -2429,6 +2681,86 @@ impl AttachmentDriver {
       return Ok(false);
     }
     Ok(true)
+  }
+
+  async fn send_input_lease_update(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
+    self.attachment.input_lease_updates.borrow_and_update();
+    let status = self.session.take_input_update(&self.attachment_id);
+    // Elapsed milliseconds alone are never another acknowledgement.
+    let last = &mut self.attachment.input_lease_status;
+    if let (Some(old), Some(new)) = (&mut last.input_control, &status.input_control) {
+      if let (Some(a), Some(b)) = (&mut old.pending, &new.pending) {
+        a.remaining_ms = b.remaining_ms;
+      }
+      if let (Some(a), Some(b)) = (&mut old.borrowed, &new.borrowed) {
+        a.remaining_ms = b.remaining_ms;
+      }
+    }
+    if *last == status {
+      return Ok(true);
+    }
+    *last = status.clone();
+    let message = ServerMessage::LeaseStatus {
+      lease: LeaseKind::Input,
+      status,
+      notification: true,
+    };
+    Ok(
+      write_before_deadline(writer, &message, self.deadline)
+        .await?
+        .is_some(),
+    )
+  }
+
+  async fn process_input_action(&mut self, message: ClientMessage) -> ControlEffect {
+    if !ctmux_proto::supports_input_handoff(self.attachment.protocol_version) {
+      return ControlEffect::invalid("input handoff requires contract 1.5.35");
+    }
+    let action = match message {
+      ClientMessage::RequestInput {
+        request,
+        expected_revision,
+      } => InputAction::Request {
+        request,
+        expected_revision,
+      },
+      ClientMessage::RespondInput {
+        request_id,
+        decision,
+      } => InputAction::Respond {
+        request_id,
+        decision,
+      },
+      _ => unreachable!("only input requests and responses reach this handler"),
+    };
+    if let InputAction::Request {
+      request: ctmux_proto::InputRequest::Borrow { timeout },
+      ..
+    } = &action
+      && timeout.milliseconds() == 0
+    {
+      return ControlEffect::invalid("input borrow timeout must be positive");
+    }
+    let Some(_permit) = self.restart.admit_attached(self.deadline).await else {
+      return ControlEffect::Exit(AttachmentExit::Disconnected);
+    };
+    let Some(status) =
+      self
+        .session
+        .input_action(&self.guard.attachment_token, self.guard.generation, action)
+    else {
+      return ControlEffect::Exit(AttachmentExit::Superseded);
+    };
+    self.attachment.input_lease_status = status.clone();
+    self.renew_liveness();
+    ControlEffect::reply(ServerMessage::LeaseStatus {
+      lease: LeaseKind::Input,
+      status,
+      notification: false,
+    })
   }
 
   async fn send_layout_lease_update(
@@ -2462,22 +2794,28 @@ impl AttachmentDriver {
     };
     let previously_owned_input =
       lease == LeaseKind::Input && self.session.owns_input_lease(&self.attachment_id);
-    let status = if acquire {
+    let mut status = if acquire {
       self.session.acquire_lease(&self.attachment_id, lease)
     } else {
       self.session.release_lease(&self.attachment_id, lease)
     };
-    let owns_input = status.owned_by_client;
+    // Revisioned handoffs publish visibility for both participants in the
+    // terminal. Preserve the original opt-in refresh for passive ownership.
+    if lease == LeaseKind::Input
+      && status.input_revision() == 0
+      && (self.attachment.request_command_line || self.attachment.request_running_command)
+      && previously_owned_input != status.owned_by_client
+    {
+      self.session.refresh_shell_state_for_visibility();
+    }
     if lease == LeaseKind::Layout {
       // The requester receives this direct reply. Its watch notification must
       // not look like a second acknowledgement to clients with queued intents.
       self.attachment.layout_lease_status = status.clone();
-    }
-    if lease == LeaseKind::Input
-      && (self.attachment.request_command_line || self.attachment.request_running_command)
-      && previously_owned_input != owns_input
-    {
-      self.session.refresh_shell_state_for_visibility();
+    } else if ctmux_proto::supports_input_handoff(self.attachment.protocol_version) {
+      self.attachment.input_lease_status = status.clone();
+    } else {
+      status.input_control = None;
     }
     drop(permit);
     ControlEffect::reply(ServerMessage::LeaseStatus {
@@ -2558,6 +2896,12 @@ impl AttachmentControl for AttachmentDriver {
           .process_lease_change(lease, matches!(message, ClientMessage::AcquireLease { .. }))
           .await
       }
+      action @ (ClientMessage::RequestInput { .. } | ClientMessage::RespondInput { .. }) => {
+        self.process_input_action(action).await
+      }
+      ClientMessage::InputForLease { .. } if !ctmux_proto::supports_input_handoff(version) => {
+        ControlEffect::invalid("revisioned input requires contract 1.5.35")
+      }
       ClientMessage::RequestCheckpoint | ClientMessage::HistoryRequest { .. }
         if version == ctmux_proto::CONTRACT_V1_0_13 =>
       {
@@ -2573,6 +2917,18 @@ impl AttachmentControl for AttachmentDriver {
       {
         ControlEffect::invalid("incremental history requires contract 1.4.26")
       }
+      ClientMessage::HistoryZstdRequest {
+        snapshot_id,
+        baseline_hash,
+        offset,
+        max_bytes,
+      } => self.queue_history_page(HistoryRequest {
+        snapshot_id,
+        baseline_hash,
+        compression: HistoryCompression::Zstd,
+        offset,
+        max_bytes,
+      }),
       ClientMessage::HistoryRequest {
         snapshot_id,
         offset,
@@ -2580,6 +2936,7 @@ impl AttachmentControl for AttachmentDriver {
       } => self.queue_history_page(HistoryRequest {
         snapshot_id,
         baseline_hash: None,
+        compression: HistoryCompression::None,
         offset,
         max_bytes,
       }),
@@ -2591,35 +2948,17 @@ impl AttachmentControl for AttachmentDriver {
       } => self.queue_history_page(HistoryRequest {
         snapshot_id,
         baseline_hash: Some(baseline_hash),
+        compression: HistoryCompression::None,
         offset,
         max_bytes,
       }),
       ClientMessage::HistoryReceived {
         snapshot_id,
         content_hash,
-      } => {
-        if let Some(baseline) = self
-          .attachment
-          .pinned_history
-          .as_mut()
-          .and_then(|history| history.acknowledge(&snapshot_id, &content_hash))
-        {
-          self.attachment.history_baseline = Some(baseline);
-          self.renew_liveness();
-        }
-        ControlEffect::Continue
-      }
-      ClientMessage::Heartbeat { nonce } => {
-        self.renew_liveness();
-        let session_history = ctmux_proto::supports_session_statistics(version)
-          .then(|| self.session.session_history_statistics())
-          .flatten();
-        ControlEffect::reply(ServerMessage::HeartbeatAck {
-          nonce,
-          session_history,
-        })
-      }
+      } => self.acknowledge_history(&snapshot_id, &content_hash),
+      ClientMessage::Heartbeat { nonce } => self.heartbeat(nonce),
       mutation @ (ClientMessage::Input { .. }
+      | ClientMessage::InputForLease { .. }
       | ClientMessage::Resize { .. }
       | ClientMessage::SetViewZoom { .. }
       | ClientMessage::ResizePane { .. }
@@ -2675,7 +3014,37 @@ impl AttachmentDriver {
       .unwrap_or(Ok(ControlEffect::Exit(AttachmentExit::Disconnected)))
   }
 
+  fn heartbeat(&mut self, nonce: u64) -> ControlEffect {
+    self.renew_liveness();
+    let session_history =
+      ctmux_proto::supports_session_statistics(self.attachment.protocol_version)
+        .then(|| self.session.session_history_statistics())
+        .flatten();
+    ControlEffect::reply(ServerMessage::HeartbeatAck {
+      nonce,
+      session_history,
+    })
+  }
+
+  fn acknowledge_history(&mut self, snapshot_id: &str, content_hash: &str) -> ControlEffect {
+    if let Some(baseline) = self
+      .attachment
+      .pinned_history
+      .as_mut()
+      .and_then(|history| history.acknowledge(snapshot_id, content_hash))
+    {
+      self.attachment.history_baseline = Some(baseline);
+      self.renew_liveness();
+    }
+    ControlEffect::Continue
+  }
+
   fn queue_history_page(&mut self, request: HistoryRequest) -> ControlEffect {
+    if request.compression == HistoryCompression::Zstd
+      && !ctmux_proto::supports_compact_history(self.attachment.protocol_version)
+    {
+      return ControlEffect::invalid("Zstandard history requires contract 1.5.30");
+    }
     self.renew_liveness();
     if self
       .attachment
@@ -2695,7 +3064,7 @@ impl AttachmentDriver {
     ControlEffect::Continue
   }
 
-  fn take_history_page(&mut self) -> Option<(ServerMessage, usize)> {
+  fn take_history_page(&mut self) -> Option<(ServerMessage, usize, HistoryCompression)> {
     let request = self.attachment.pending_history.take()?;
     let protocol_version = self.attachment.protocol_version;
     let (response, served_prefix) = if let Some(history) = &mut self.attachment.pinned_history {
@@ -2727,7 +3096,7 @@ impl AttachmentDriver {
         .min(data.len()),
       _ => 0,
     };
-    Some((message, repeated_bytes))
+    Some((message, repeated_bytes, request.compression))
   }
 
   async fn send_history_page(
@@ -2735,7 +3104,7 @@ impl AttachmentDriver {
     io: &mut AttachmentIo<OwnedReadHalf, OwnedWriteHalf>,
   ) -> Result<Option<AttachmentExit>, ConnectionError> {
     // The preceding output turn may have replaced the requested snapshot.
-    let Some((page, repeated_bytes)) = self.take_history_page() else {
+    let Some((page, repeated_bytes, compression)) = self.take_history_page() else {
       return Ok(None);
     };
     let effect = io
@@ -2743,6 +3112,7 @@ impl AttachmentDriver {
         &page,
         repeated_bytes,
         self.attachment.protocol_version,
+        compression,
         self.deadline,
         self,
       )
@@ -2788,7 +3158,7 @@ impl AttachmentDriver {
     if write_shell_state_snapshot(
       writer,
       shell_state,
-      &mut self.attachment.shell_state_revision,
+      &mut self.attachment,
       false,
       self.deadline,
     )
@@ -2943,6 +3313,7 @@ impl AttachmentDriver {
         writer,
         &message,
         self.attachment.protocol_version,
+        HistoryCompression::None,
         self.deadline,
       )
       .await?
@@ -3085,7 +3456,7 @@ impl AttachmentDriver {
         if write_shell_state_snapshot(
           writer,
           shell_state,
-          &mut self.attachment.shell_state_revision,
+          &mut self.attachment,
           true,
           self.deadline,
         )
@@ -3154,7 +3525,7 @@ impl AttachmentDriver {
     write_shell_state_snapshot(
       writer,
       shell_state,
-      &mut self.attachment.shell_state_revision,
+      &mut self.attachment,
       false,
       self.deadline,
     )
@@ -3166,20 +3537,23 @@ impl AttachmentDriver {
 async fn write_shell_state_snapshot<W>(
   writer: &mut W,
   shell_state: ShellState,
-  last_revision: &mut u64,
+  attachment: &mut LiveAttachment,
   force: bool,
   deadline: Instant,
 ) -> Result<Option<()>, ConnectionError>
 where
   W: tokio::io::AsyncWrite + Unpin,
 {
+  let last_revision = &mut attachment.shell_state_revision;
   if !force && shell_state.revision <= *last_revision {
     return Ok(Some(()));
   }
   *last_revision = (*last_revision).max(shell_state.revision);
   write_before_deadline(
     writer,
-    &ServerMessage::ShellStateChanged { state: shell_state },
+    &ServerMessage::ShellStateChanged {
+      state: shell_state_for_contract(shell_state, attachment.protocol_version),
+    },
     deadline,
   )
   .await
@@ -3206,6 +3580,7 @@ async fn write_server_before_deadline<W>(
   writer: &mut W,
   message: &ServerMessage,
   protocol_version: ctl_core::protocol::ProtocolVersion,
+  compression: HistoryCompression,
   deadline: Instant,
 ) -> Result<Option<()>, ConnectionError>
 where
@@ -3213,7 +3588,7 @@ where
 {
   timeout_at(
     deadline,
-    write_negotiated_frame(writer, message, protocol_version),
+    write_negotiated_frame(writer, message, protocol_version, compression),
   )
   .await
   .ok()
@@ -3278,8 +3653,21 @@ async fn process_attach_mutation(
   let result = match mutation {
     ClientMessage::Input { data } => {
       let attachment_id = attachment_id.to_owned();
+      let revision = ctmux_proto::supports_input_handoff(protocol_version).then_some(0);
       permit
-        .run_blocking(move || session.write_input(&attachment_id, &data))
+        .run_blocking(move || session.write_input_for_lease(&attachment_id, revision, &data, false))
+        .await?
+    }
+    ClientMessage::InputForLease {
+      revision,
+      data,
+      terminal_reply,
+    } => {
+      let attachment_id = attachment_id.to_owned();
+      permit
+        .run_blocking(move || {
+          session.write_input_for_lease(&attachment_id, Some(revision), &data, terminal_reply)
+        })
         .await?
     }
     ClientMessage::Resize { terminal_size } => {
@@ -3398,7 +3786,7 @@ async fn process_pane_resize(
       .await?;
     match result {
       Ok(view) => ctmux_proto::PaneResizeOutcome::Applied {
-        view: Box::new(view),
+        view: Box::new(view_for_contract(view, protocol_version)),
       },
       Err(error) => ctmux_proto::PaneResizeOutcome::Rejected {
         code: control_error_code(&error),
@@ -3457,15 +3845,15 @@ async fn process_pane_move(
             PaneMoveAction::Swap { previous } => session
               .swap_pane(&attachment_id, &target, previous)
               .map(|view| ctmux_proto::PaneMoveOutcome::Swapped {
-                view: Box::new(view),
+                view: Box::new(view_for_contract(view, protocol_version)),
               })
               .map_err(PaneMoveError::from),
             PaneMoveAction::Break { name } => session
               .break_pane(&attachment_id, &target, name)
               .map(
                 |(view, source_view)| ctmux_proto::PaneMoveOutcome::Promoted {
-                  view: Box::new(view),
-                  source_view: Box::new(source_view),
+                  view: Box::new(view_for_contract(view, protocol_version)),
+                  source_view: Box::new(view_for_contract(source_view, protocol_version)),
                 },
               ),
           })
@@ -3526,10 +3914,14 @@ fn session_manager_error_code(error: &SessionManagerError) -> ErrorCode {
     SessionManagerError::InvalidView(_) => ErrorCode::InvalidRequest,
     SessionManagerError::InvalidName { .. } => ErrorCode::InvalidSessionName,
     SessionManagerError::AlreadyExists { .. } => ErrorCode::SessionAlreadyExists,
-    SessionManagerError::NotFound { .. } => ErrorCode::SessionNotFound,
+    SessionManagerError::InputLeaseHeld => ErrorCode::InputLeaseHeld,
+    SessionManagerError::NotFound { .. }
+    | SessionManagerError::PaneUnavailable
+    | SessionManagerError::PaneUndoUnavailable => ErrorCode::SessionNotFound,
     #[cfg(unix)]
     SessionManagerError::ShellReporter(_) => ErrorCode::Internal,
     SessionManagerError::Pty(_)
+    | SessionManagerError::PaneWrite(_)
     | SessionManagerError::Spawn(_)
     | SessionManagerError::ReaderThread(_)
     | SessionManagerError::WaiterThread(_) => ErrorCode::Internal,
@@ -3556,7 +3948,9 @@ where
 
 fn control_error_code(error: &SessionControlError) -> ErrorCode {
   match error {
-    SessionControlError::InvalidView(_) => ErrorCode::InvalidRequest,
+    SessionControlError::InvalidView(_) | SessionControlError::StaleInput => {
+      ErrorCode::InvalidRequest
+    }
     SessionControlError::InputLeaseRequired => ErrorCode::InputLeaseRequired,
     SessionControlError::LayoutLeaseRequired => ErrorCode::LayoutLeaseRequired,
     SessionControlError::Io(_) | SessionControlError::Pty(_) => ErrorCode::Internal,
@@ -3790,6 +4184,50 @@ mod tests {
   use sha2::{Digest, Sha256};
   use tokio::time::timeout;
 
+  #[test]
+  fn old_view_contracts_get_a_complete_grid_or_a_single_fallback_member() {
+    use ctmux_proto::{CONTRACT_V1_5_31, TerminalInfo, TerminalSize, ViewInfo, ViewLayout};
+    let size = TerminalSize::default();
+    for id in [Some("grid"), None] {
+      let layout = ViewLayout::Layers {
+        tiled: id.map(|id| {
+          Box::new(ViewLayout::Terminal {
+            terminal_id: id.into(),
+          })
+        }),
+        floating: vec![],
+        detached: vec!["parked".into()],
+      };
+      let view = ViewInfo {
+        session_name: "session".into(),
+        session_id: "root".into(),
+        view_id: "view".into(),
+        revision: 3,
+        zoomed_terminal_id: None,
+        canvas_size: size.clone(),
+        terminals: id
+          .into_iter()
+          .chain(["parked"])
+          .map(|id| TerminalInfo {
+            terminal_id: id.into(),
+            name: id.into(),
+            terminal_size: size.clone(),
+            next_sequence: 0,
+            created_at_ms: 0,
+          })
+          .collect(),
+        panes: layout.pane_geometry(&size).unwrap(),
+        layout,
+      };
+      assert_eq!(view_for_contract(view.clone(), PROTOCOL_VERSION), view);
+      let projected = view_for_contract(view, CONTRACT_V1_5_31);
+      assert_eq!(projected.terminals.len(), 1);
+      assert_eq!(projected.panes.len(), 1);
+      assert_eq!(projected.panes[0].terminal_id, id.unwrap_or("parked"));
+      assert!(matches!(projected.layout, ViewLayout::Terminal { .. }));
+    }
+  }
+
   fn history_fixture(rows: &[TerminalHistoryRow]) -> TerminalHistorySnapshot {
     let lines = normalize_history_rows(rows);
     TerminalHistorySnapshot {
@@ -3911,6 +4349,7 @@ mod tests {
           &HistoryRequest {
             snapshot_id: old.manifest.snapshot_id.clone(),
             baseline_hash: None,
+            compression: HistoryCompression::None,
             offset: 0,
             max_bytes: 5,
           },
@@ -3951,6 +4390,7 @@ mod tests {
     let mut request = HistoryRequest {
       snapshot_id: new.manifest.snapshot_id.clone(),
       baseline_hash: Some("stale hash".into()),
+      compression: HistoryCompression::None,
       offset: 0,
       max_bytes: MAX_HISTORY_PAGE_BYTES as u64,
     };
@@ -4081,6 +4521,7 @@ mod tests {
         let request = HistoryRequest {
           snapshot_id: pinned.manifest.snapshot_id.clone(),
           baseline_hash: None,
+          compression: HistoryCompression::None,
           offset,
           max_bytes: u64::MAX,
         };
@@ -4134,6 +4575,7 @@ mod tests {
     let mut request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
       baseline_hash: None,
+      compression: HistoryCompression::None,
       offset: 0,
       max_bytes: 1,
     };
@@ -4182,6 +4624,7 @@ mod tests {
     let request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
       baseline_hash: None,
+      compression: HistoryCompression::None,
       offset: pinned.manifest.total_bytes - 1,
       max_bytes: 1,
     };
@@ -4268,10 +4711,12 @@ mod tests {
       input: LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       },
       layout: LeaseStatus {
         held: false,
         owned_by_client: false,
+        input_control: None,
       },
     };
     let (mut writer, mut reader) = tokio::io::duplex(128);

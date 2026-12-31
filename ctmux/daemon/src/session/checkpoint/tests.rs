@@ -553,3 +553,17 @@ fn corrupted_terminal_boundaries_and_metadata_are_rejected() {
     );
   }
 }
+
+#[test]
+fn program_status_and_partial_osc_survive_handoff() {
+  let mut terminal = TerminalState::new(size(8, 2), 1024, 1024);
+  terminal.append_output(
+    b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=blocked:id=child\x1b",
+    1,
+  );
+  let mut restored = restore(&terminal);
+  restored.append_output(b"\\", 1);
+  let status = restored.shell_state.program_status.unwrap();
+  assert_eq!(status.records.len(), 2);
+  assert_eq!(status.app_for(status.primary().unwrap()), Some("codex"));
+}

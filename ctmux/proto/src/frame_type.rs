@@ -57,6 +57,7 @@ frame_types! {
     ResizeDivider { .. } => "resize_divider",
     SwapPane { .. } => "swap_pane",
     BreakPane { .. } => "break_pane",
+    EditPane { .. } => "edit_pane",
     PromoteTerminal { .. } => "promote_terminal",
     MergeSessions { .. } => "merge_sessions",
     KillTerminal { .. } => "kill_terminal",
@@ -65,17 +66,24 @@ frame_types! {
     ResumeAttachment { .. } => "resume_attachment",
     KillSession { .. } => "kill_session",
     Input { .. } => "input",
+    InputForLease { .. } => "input_for_lease",
     Resize { .. } => "resize",
     AcquireLease { .. } => "acquire_lease",
+    RequestInput { .. } => "request_input",
+    RespondInput { .. } => "respond_input",
     ReleaseLease { .. } => "release_lease",
     Heartbeat { .. } => "heartbeat",
     PresentationApplied { .. } => "presentation_applied",
     HistoryRequest { .. } => "history_request",
     HistoryDeltaRequest { .. } => "history_delta_request",
+    HistoryZstdRequest { .. } => "history_zstd_request",
     HistoryReceived { .. } => "history_received",
     RequestCheckpoint => "request_checkpoint",
     Detach => "detach",
     SetDeliveryMode { .. } => "set_delivery_mode",
+    SubscribeEvents { .. } => "subscribe_events",
+    CapturePane { .. } => "capture_pane",
+    SendPane { .. } => "send_pane",
   }
 }
 
@@ -108,5 +116,9 @@ frame_types! {
     Success => "success",
     Error { .. } => "error",
     ScreenDelta { .. } => "screen_delta",
+    PaneEdited { .. } => "pane_edited",
+    Event { .. } => "event",
+    PaneCaptured { .. } => "pane_captured",
+    PaneSent { .. } => "pane_sent",
   }
 }

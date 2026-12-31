@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary, SessionView } from "../../lib/types";
 import { sessionKey } from "../../features/targets/targets";
 import { SessionViewSurface } from "./SessionViewSurface";
+import { usePaneUndo } from "./usePaneUndo";
 import type { PaneTermination } from "./PaneTerminationDialog";
 import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import type { AppCommand, ShortcutPlatform } from "../../features/commands/types";
@@ -22,10 +23,10 @@ import { initialAttachmentState } from "../../features/attachment/attachmentStat
 import { NotificationProvider, useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { NotificationStore } from "../../features/notifications/NotificationStore";
 import type { AttachmentNotifications } from "../../features/notifications/AttachmentNotifications";
-import { publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
+import { publishLayoutOwnerChange, publishPaneDeparture, publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
 
 const mocks = vi.hoisted(() => ({
-  request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(),
+  request: vi.fn(), edit: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(),
   connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), toggle_input: vi.fn(),
   observe_output: vi.fn<(callback?: (update: PaneUpdate) => void) => void>(), attachment_state: null as AttachmentViewState | null,
   mounted_inputs: [] as ((data: Uint8Array) => void)[],
@@ -58,7 +59,7 @@ const secondary_renderer = vi.hoisted(() => {
     canRevealOnClick: vi.fn(() => true),
   };
 });
-vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
+vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request, editPane: mocks.edit }));
 vi.mock("../../features/attachment/useAttachment", () => ({
   useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: (update: PaneUpdate) => void,
     _follow?: boolean, delivery?: string) => {
@@ -171,6 +172,210 @@ function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
     pane_termination={{ pending, show: setPending, dismiss: () => setPending(null) }}
     pane_picker={{ origin, show, dismiss(focus) { show(null); setFocusRequest(focus); } }} />;
 }
+
+describe("live pane placement", () => {
+  const receipt = { session_id: "root", view_id: "view", terminal_id: "a", revision: "1", undo: null };
+  const closed = { ...receipt, undo: { ticket: "undisplayed-secret", expires_at_ms: 987654321 } };
+  const bounds = { left: 15, top: 15, width: 70, height: 70 };
+  const floating: SessionView = {
+    ...initial, revision: "1", panes: [{ terminal_id: "a", left: 12, top: 3, columns: 56, rows: 17 }],
+    layout: { kind: "layers", tiled: null, floating: [{ terminal_id: "a", bounds }], detached: [] },
+  };
+  const detached: SessionView = {
+    ...initial, revision: "2", panes: [],
+    layout: { kind: "layers", tiled: null, floating: [], detached: ["a"] },
+  };
+  async function show(views: { session: SessionSummary; view: SessionView }[] = []) {
+    mocks.request.mockResolvedValue(initial);
+    const controls = { views, on_close: vi.fn(), on_empty: vi.fn() };
+    const { container } = render(<CommandProvider value={{ dispatcher: new CommandDispatcher(), keybinding: () => undefined }}>
+      <SessionViewSurface {...props()} pane_management={controls} />
+    </CommandProvider>);
+    await waitFor(() => expect(paneAction("Arrange pane…").disabled).toBe(false));
+    fireEvent.click(paneAction("Arrange pane…"));
+    return { controls, container };
+  }
+
+  it("renders an overlay, hides the last detached pane and docks it from the empty canvas", async () => {
+    const { container, controls } = await show();
+    mocks.edit.mockResolvedValue(receipt);
+    mocks.request.mockResolvedValue(floating);
+    fireEvent.click(await screen.findByText("Float over the grid"));
+    expect(mocks.edit).toHaveBeenCalledWith(session.target, "a", { kind: "float", bounds }, initial, undefined);
+    const pane = container.querySelector<HTMLElement>(".view-pane")!;
+    await waitFor(() => expect(pane.dataset.floating).toBe("true"));
+    expect(pane.style.zIndex).toBe("10");
+    fireEvent.click(paneAction("Arrange pane…"));
+    mocks.request.mockResolvedValue(detached);
+    fireEvent.click(await screen.findByText("Detach pane"));
+    await waitFor(() => expect(pane.hidden).toBe(true));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(controls.on_empty).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Restore a detached pane…"));
+    mocks.request.mockResolvedValue({ ...initial, revision: "3" });
+    fireEvent.click(await screen.findByText("Dock a"));
+    expect(mocks.edit).toHaveBeenLastCalledWith(session.target, "a", { kind: "dock" }, detached, undefined);
+    await waitFor(() => expect(pane.hidden).toBe(false));
+    expect(pane.style.zIndex).toBe("");
+    expect(mocks.mount).toHaveBeenCalledOnce();
+  });
+
+  it("previews locally, drops stale gestures and sends one bounded edit on pointer release", async () => {
+    mocks.request.mockResolvedValue(floating);
+    const { container } = render(<SessionViewSurface {...props()}
+      pane_management={{ views: [], on_close: vi.fn(), on_empty: vi.fn() }} />);
+    const grab = await screen.findByRole("button", { name: "Move floating pane" });
+    const canvas = container.querySelector<HTMLElement>(".view-panes")!;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ width: 800, height: 400 } as DOMRect);
+    const start = { clientX: 160, clientY: 100, button: 0 };
+    const move = { ...start, clientX: 240, clientY: 80 };
+    fireEvent.pointerDown(grab, start);
+    fireEvent.pointerMove(grab, move);
+    expect(canvas.querySelector<HTMLElement>(".float-preview")?.style.left).toBe("25%");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerUp(grab, move);
+    expect(canvas.querySelector(".float-preview")).toBeNull();
+    fireEvent.pointerDown(grab, start);
+    const changed = { ...floating, revision: "2" };
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: changed }));
+    expect(canvas.querySelector(".float-preview")).toBeNull();
+    fireEvent.pointerUp(grab, move);
+    expect(mocks.edit).not.toHaveBeenCalled();
+
+    mocks.edit.mockResolvedValue(receipt);
+    mocks.request.mockResolvedValue(changed);
+    const handle = screen.getByRole("button", { name: "Resize floating pane" });
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, move);
+    const finish = { ...move, clientX: 790 };
+    fireEvent.pointerMove(handle, finish);
+    expect(mocks.edit).not.toHaveBeenCalled();
+    await act(async () => fireEvent.pointerUp(handle, finish));
+    expect(mocks.edit).toHaveBeenCalledExactlyOnceWith(session.target, "a", {
+      kind: "float", bounds: { left: 15, top: 15, width: 85, height: 65 },
+    }, changed, undefined);
+  });
+
+  it("checks percentage bounds before sending a reposition", async () => {
+    await show();
+    mocks.edit.mockResolvedValue(receipt);
+    fireEvent.click(await screen.findByText("Set floating position and size…"));
+    const field = await screen.findByLabelText("Left, top, width and height in percent");
+    const submit = (value: string) => {
+      fireEvent.change(field, { target: { value } });
+      fireEvent.submit(field.closest("form")!);
+    };
+    submit("50 0 70 80");
+    expect(await screen.findByText(/four whole percentages/)).toBeTruthy();
+    expect(mocks.edit).not.toHaveBeenCalled();
+    submit("20, 0, 70, 80");
+    await waitFor(() => expect(mocks.edit).toHaveBeenCalledWith(session.target, "a", {
+      kind: "float", bounds: { left: 20, top: 0, width: 70, height: 80 },
+    }, initial, undefined));
+  });
+
+  it("offers only tiled anchors on this host and sends both observed revisions", async () => {
+    const other = { ...session, session_id: "other", view_id: "destination", name: "Logs", terminal_id: "b" };
+    const target: SessionView = { ...initial, session_id: "other", session_name: "Logs", view_id: "destination", revision: "8",
+      terminals: [terminal("b")], layout: { kind: "terminal", terminal_id: "b" }, panes: [{ ...initial.panes[0], terminal_id: "b" }] };
+    const { controls } = await show([
+      { session: other, view: target },
+      { session: { ...other, session_id: "third" }, view: { ...floating, session_name: "Overlay" } },
+      { session: { ...other, session_id: "remote", target: { kind: "ssh", host_id: "remote", destination: "host.example" } },
+        view: { ...target, session_name: "Remote" } },
+    ]);
+    mocks.edit.mockResolvedValue({ ...receipt, session_id: "other", view_id: "destination", revision: "9" });
+    mocks.request.mockResolvedValueOnce(target).mockResolvedValueOnce(null);
+    fireEvent.click(await screen.findByText("Move beside another pane…"));
+    const anchor = await screen.findByText("Logs · Pane 1");
+    expect(screen.queryByText(/Remote ·|Overlay ·/)).toBeNull();
+    fireEvent.click(anchor);
+    fireEvent.click(await screen.findByText("Below"));
+    expect(mocks.edit).toHaveBeenCalledWith(session.target, "a", {
+      kind: "move", anchor_id: "b", side: "below", percent: 50,
+    }, initial, target);
+    await waitFor(() => expect(controls.on_empty).toHaveBeenCalledWith(session));
+    expect(controls.on_close).not.toHaveBeenCalled();
+  });
+
+  it("drops only the revoked renderer when another client closes a pane, then rejoins on undo", async () => {
+    const controls = { views: [], on_close: vi.fn(), on_empty: vi.fn() };
+    mocks.request.mockResolvedValue(split);
+    render(<SessionViewSurface {...props()} pane_management={controls} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const remaining = { ...initial, revision: "2" };
+    mocks.request.mockResolvedValue(remaining);
+    // The view update can race the final attachment event in either order.
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: remaining }));
+    act(() => publishPaneDeparture({ ...session, terminal_id: "b" }));
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(1));
+    expect(controls.on_empty).not.toHaveBeenCalled();
+    expect(controls.on_close).not.toHaveBeenCalled();
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: { ...split, revision: "3" } }));
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    expect(mocks.mount).toHaveBeenCalledTimes(3);
+  });
+
+  it("requires confirmation before closing and saves the ticket before removing the tab", async () => {
+    const { controls } = await show();
+    mocks.edit.mockResolvedValue(closed);
+    mocks.request.mockResolvedValue(null);
+    fireEvent.click(await screen.findByText("Close pane"));
+    expect(mocks.edit).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Close pane" }));
+    expect(mocks.edit).toHaveBeenCalledWith(session.target, "a", { kind: "close" }, initial, undefined);
+    await waitFor(() => expect(controls.on_empty).toHaveBeenCalledWith(session));
+    expect(controls.on_close).toHaveBeenCalledWith(session, closed);
+    expect(controls.on_close).toHaveBeenCalledBefore(controls.on_empty);
+  });
+
+  it("keeps an undo on transport failure and skips a dead process on the next attempt", async () => {
+    const restored = vi.fn();
+    const failed = vi.fn();
+    const newer = { ...closed, terminal_id: "b", undo: { ...closed.undo, ticket: "newer" } };
+    function Notices() {
+      const { remember, notice } = usePaneUndo({ disabled: false, views: [], restored, failed });
+      return <><button onClick={() => { remember(session, closed); remember(session, newer); }}>Save</button>{notice}</>;
+    }
+    mocks.edit.mockRejectedValueOnce({ code: "disconnected" })
+      .mockRejectedValueOnce({ code: "session_not_found" }).mockResolvedValueOnce(receipt);
+    mocks.request.mockResolvedValue(initial);
+    render(<Notices />);
+    fireEvent.click(screen.getByText("Save"));
+    for (const id of ["b", "b", "a"]) {
+      await act(async () => { fireEvent.click(screen.getByText("Undo close")); });
+      expect(mocks.edit).toHaveBeenLastCalledWith(session.target, id,
+        { kind: "undo", ticket: id === "a" ? closed.undo.ticket : newer.undo.ticket }, undefined);
+    }
+    expect(failed).toHaveBeenCalledTimes(2);
+    expect(restored).toHaveBeenCalledExactlyOnceWith(session, initial, "a");
+    expect(screen.queryByText("Undo close")).toBeNull();
+  });
+
+  it("allows one undo after the last tab closes and expires the next ticket locally", async () => {
+    vi.useFakeTimers();
+    const restored = vi.fn();
+    const failed = vi.fn();
+    function Notices() {
+      const { remember, notice } = usePaneUndo({ disabled: false, views: [], restored, failed });
+      return <><button onClick={() => remember(session, closed)}>Save</button>{notice}</>;
+    }
+    mocks.edit.mockResolvedValue(receipt);
+    mocks.request.mockResolvedValue(initial);
+    render(<Notices />);
+    fireEvent.click(screen.getByText("Save"));
+    expect(document.body.textContent).not.toContain("undisplayed-secret");
+    const button = screen.getByText("Undo close");
+    await act(async () => { fireEvent.click(button); fireEvent.click(button); });
+    expect(mocks.edit).toHaveBeenCalledExactlyOnceWith(session.target, "a", { kind: "undo", ticket: closed.undo.ticket }, undefined);
+    expect(restored).toHaveBeenCalledWith(session, initial, "a");
+    expect(screen.queryByText("Undo close")).toBeNull();
+    fireEvent.click(screen.getByText("Save"));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.queryByText("Undo close")).toBeNull();
+    expect(failed).not.toHaveBeenCalled();
+  });
+});
 
 describe("pane action order and shortcut hints", () => {
   it("tracks the focused pane in visual order on the footer button, including while zoomed", async () => {
@@ -942,6 +1147,35 @@ describe("focused pane input control", () => {
     return { command, update, on_toggle_input, inputs: screen.getAllByLabelText("Terminal input") };
   }
 
+  it("shows the borrow window, explicit decisions and the lender's reclaim action", async () => {
+    const { command, update, on_toggle_input } = await mount();
+    const pending = { request_id: 8, requester: "agent", by_client: false, remaining_ms: 4900,
+      request: { mode: "borrow", timeout: { idle_ms: 30000 } } } as const;
+    update({ input_owned: true, input_control: { revision: 1, pending } });
+    expect(screen.getByText("agent asks to borrow input (30s idle limit)")).toBeTruthy();
+    expect(screen.getByText("Transfer in 5s")).toBeTruthy();
+    expect(command()).toMatchObject({ enabled: true, title: "Keep input" });
+    fireEvent.click(button("Keep input"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith("decline");
+    fireEvent.click(button("Allow now"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith("allow");
+    update({ input_owned: false, input_control: { revision: 2,
+      borrowed: { lent_by_client: true, remaining_ms: 30000, timeout: pending.request.timeout } } });
+    expect(command()).toMatchObject({ enabled: true, title: "Reclaim input" });
+    fireEvent.click(button("Reclaim input"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith();
+    expect(screen.queryByText("Transfer in 5s")).toBeNull();
+    update({ input_control: { revision: 3, pending: { ...pending, by_client: true, deadline_ms: performance.now() + 1800 } } });
+    expect(screen.getByText("Transfer in 2s")).toBeTruthy();
+    fireEvent.click(button("Cancel request"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith("cancel");
+    update({ input_control: { revision: 3, pending } });
+    expect(command().enabled).toBe(false);
+    expect(button("Take input").disabled).toBe(true);
+    update({ input_control: { revision: 3, outcome: "owner_active" } });
+    expect(screen.getByText("The current writer is typing.")).toBeTruthy();
+  });
+
   it.each([
     { pane: "primary", title: "Take input", progress: "Requesting input…" },
     { pane: "secondary", title: "Release input", progress: "Releasing input…" },
@@ -1106,6 +1340,27 @@ describe("focused pane reporting", () => {
     const focusSecond = () => act(() => screen.getAllByLabelText("Terminal input")[1].focus());
     return { ...mounted, actions, report, focusSecond };
   }
+
+  it("shows the focused pane's retained result and inherited approval request in Pane actions", async () => {
+    mocks.request.mockResolvedValue(split);
+    const records = [
+      { app: "deploy", state: "working" as const },
+      { id: "publish", state: "blocked" as const, kind: "permission" as const, title: "Publish" },
+    ];
+    mocks.attachment_state = { ...secondary, shell_state: { ...build, program_status: { records, completion_count: 0 } } };
+    const report = { state: "error" as const, app: "codex", message: "\u202eTask failed\u200b" };
+    const shell_state = { ...primary, program_status: { records: [report], completion_count: 1 } };
+    render(<SessionViewSurface {...props()} shell_state={shell_state} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const menu = () => fireEvent.click(screen.getByRole("button", { name: "Pane actions" }), { detail: 1 });
+    menu();
+    expect(screen.getByText("Codex failed · Task failed").tagName).toBe("BDI");
+    menu();
+    act(() => screen.getAllByLabelText("Terminal input")[1].focus());
+    menu();
+    expect(screen.getByText("deploy needs approval · Publish").tagName).toBe("BDI");
+    expect(screen.queryByText(/Task failed/)).toBeNull();
+  });
 
   it("keeps the pane picker labels local to each attached shell without changing focus", async () => {
     mocks.request.mockResolvedValue({ ...split, terminals: split.terminals.map((item) => ({ ...item, name: "Shell" })) });

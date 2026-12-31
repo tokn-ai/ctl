@@ -91,8 +91,15 @@ export default defineExtension<Hints>({
           title: hints?.title ?? null,
           lines,
           notification: !!hints?.notification,
-          program_status: queueStatus(),
+          program_status: ctx.nativeState === "working" ? "working" : queueStatus(),
         });
+        // Explicit daemon state owns the turn. Only report additional UI
+        // prompts, clearing the local overlay as soon as they disappear.
+        if (ctx.nativeState) {
+          if (state === "question") ctx.reportStatus({ state: "blocked", kind: "question" });
+          else ctx.clear();
+          return;
+        }
         show(state, state === "idle" && ctx.activity?.kind === "running");
       },
     };

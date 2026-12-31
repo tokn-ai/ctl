@@ -43,6 +43,9 @@ impl CommandErrorDto {
   pub fn attachment_command(error: AttachmentCommandError) -> Self {
     match error {
       AttachmentCommandError::Closed => Self::new("attachment_closing", error.to_string()),
+      AttachmentCommandError::InputLeaseRequired => {
+        Self::new("input_lease_required", error.to_string())
+      }
       error => Self::backend(error),
     }
   }
@@ -135,6 +138,7 @@ pub fn protocol_error_code(code: &ErrorCode) -> &'static str {
     ErrorCode::SessionNotFound => "session_not_found",
     ErrorCode::AttachmentResumeRejected => "attachment_resume_rejected",
     ErrorCode::InputLeaseRequired => "input_lease_required",
+    ErrorCode::InputLeaseHeld => "input_lease_held",
     ErrorCode::LayoutLeaseRequired => "layout_lease_required",
     ErrorCode::Internal => "internal",
   }
@@ -168,8 +172,8 @@ mod tests {
       "attachment_closing"
     );
     assert_eq!(
-      CommandErrorDto::attachment_command(AttachmentCommandError::InputLeaseRequired),
-      CommandErrorDto::backend(AttachmentCommandError::InputLeaseRequired)
+      CommandErrorDto::attachment_command(AttachmentCommandError::InputLeaseRequired).code,
+      "input_lease_required"
     );
   }
 

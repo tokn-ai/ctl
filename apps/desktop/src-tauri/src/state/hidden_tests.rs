@@ -158,55 +158,92 @@ impl Pane {
 
 #[tokio::test]
 async fn verified_history_waits_for_hidden_replay_without_releasing_credit_twice() {
+  verify_replay(false).await;
+}
+
+#[tokio::test]
+async fn find_keeps_verified_rows_local_across_the_controller_and_renderer_bridge() {
+  verify_replay(true).await;
+}
+
+fn history_checkpoint(
+  snapshot_id: &str,
+  hash: &str,
+  bytes: usize,
+  total: u64,
+  deferred: u64,
+) -> ServerMessage {
+  ServerMessage::Checkpoint {
+    checkpoint: TerminalCheckpoint {
+      format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
+      format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,
+      sequence: 0,
+      terminal_size: ctmux_proto::TerminalSize::default(),
+      payload: b"live\r\n".to_vec(),
+      input_prefix: Vec::new(),
+    },
+    history: Box::new(TerminalHistorySnapshot {
+      format: ctmux_proto::TERMINAL_HISTORY_FORMAT.into(),
+      format_version: ctmux_proto::TERMINAL_HISTORY_FORMAT_VERSION,
+      sequence: 0,
+      generation: 1,
+      revision: 1,
+      retained_bytes: 6 * total,
+      truncated: false,
+      lines: Vec::new(),
+    }),
+    history_manifest: Some(Box::new(TerminalHistoryManifest {
+      snapshot_id: snapshot_id.to_owned(),
+      sequence: 0,
+      generation: 1,
+      revision: 1,
+      total_rows: total,
+      deferred_rows: deferred,
+      total_bytes: bytes as u64,
+      total_lines: total,
+      first_line: total,
+      truncated: false,
+      content_hash: hash.to_owned(),
+      scrollback_limit: total + deferred,
+      delta: None,
+    })),
+    history_gap: false,
+  }
+}
+
+async fn verify_replay(find: bool) {
   use sha2::{Digest, Sha256};
   let mut pane = Pane::hidden().await;
-  let rows = b"{\"text\":\"older\",\"wrapped\":false}\n";
-  let hash = hex::encode(Sha256::digest(rows));
+  let (total, deferred) = if find { (257, 0) } else { (1, 99) };
+  if find {
+    pane.actor.history_find.request(total, Some(7));
+    pane
+      .actor
+      .control
+      .request_history_rows(total)
+      .await
+      .unwrap();
+    pane
+      .command(ClientMessage::RequestCheckpoint {
+        history_rows: Some(total),
+      })
+      .await;
+  }
+  let rows = b"{\"text\":\"older\",\"wrapped\":false}\n".repeat(usize::try_from(total).unwrap());
+  let hash = hex::encode(Sha256::digest(&rows));
   let snapshot_id = "page".to_owned();
   write_server_frame(
     &mut pane.peer,
-    &ServerMessage::Checkpoint {
-      checkpoint: TerminalCheckpoint {
-        format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
-        format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,
-        sequence: 0,
-        terminal_size: ctmux_proto::TerminalSize::default(),
-        payload: b"live\r\n".to_vec(),
-        input_prefix: Vec::new(),
-      },
-      history: Box::new(TerminalHistorySnapshot {
-        format: ctmux_proto::TERMINAL_HISTORY_FORMAT.into(),
-        format_version: ctmux_proto::TERMINAL_HISTORY_FORMAT_VERSION,
-        sequence: 0,
-        generation: 1,
-        revision: 1,
-        retained_bytes: 6,
-        truncated: false,
-        lines: Vec::new(),
-      }),
-      history_manifest: Some(Box::new(TerminalHistoryManifest {
-        snapshot_id: snapshot_id.clone(),
-        sequence: 0,
-        generation: 1,
-        revision: 1,
-        total_rows: 1,
-        deferred_rows: 99,
-        total_bytes: rows.len() as u64,
-        total_lines: 1,
-        first_line: 1,
-        truncated: false,
-        content_hash: hash.clone(),
-        scrollback_limit: 100,
-        delta: None,
-      })),
-      history_gap: false,
-    },
+    &history_checkpoint(&snapshot_id, &hash, rows.len(), total, deferred),
     PROTOCOL_VERSION,
   )
   .await
   .unwrap();
   let replacement = pane.event("replace").await;
-  assert_eq!(replacement["history_manifest"]["deferred_rows"], "99");
+  assert_eq!(
+    replacement["history_manifest"]["deferred_rows"],
+    deferred.to_string()
+  );
   pane.acknowledge(&replacement).await;
   pane.applied(0).await;
   pane
@@ -224,7 +261,7 @@ async fn verified_history_waits_for_hidden_replay_without_releasing_credit_twice
     &ServerMessage::HistoryPage {
       snapshot_id: snapshot_id.clone(),
       offset: 0,
-      data: rows.to_vec(),
+      data: rows,
       next_offset: None,
     },
     PROTOCOL_VERSION,
@@ -243,6 +280,13 @@ async fn verified_history_waits_for_hidden_replay_without_releasing_credit_twice
   pane.acknowledge(&replay).await;
   let ready = pane.event("history_ready").await;
   assert_eq!(ready["snapshot_id"], "page");
+  if find {
+    assert_eq!(ready["rows"].as_array().unwrap().len(), 256);
+    assert_eq!(ready["find_prefix"], serde_json::json!({"id":7, "rows":1}));
+    check_find_queries(&pane.state).await;
+  } else {
+    assert!(ready.get("find_prefix").is_none());
+  }
   assert_eq!(ready["rows"][0]["text"], "older");
   assert!(ready.get("checkpoint").is_none());
   assert!(ready.get("event_id").is_none());
@@ -254,6 +298,30 @@ async fn verified_history_waits_for_hidden_replay_without_releasing_credit_twice
   let replay = pane.event("renderer_catch_up").await;
   pane.acknowledge(&replay).await;
   pane.finish(last).await;
+}
+
+async fn check_find_queries(state: &AppState) {
+  use crate::commands::history_find::dispatch;
+  use serde_json::{json, to_value};
+  let request = |action| {
+    serde_json::from_value(json!({
+      "attachment_id":"owner", "find_id":7, "action":action,
+    }))
+    .unwrap()
+  };
+  let page = || request(json!({"kind":"page","snapshot_id":"page","first":0,"count":1}));
+  assert!(dispatch(state, "other", page()).await.is_err());
+  let hit = request(json!({
+    "kind":"search","snapshot_id":"page","term":"OLDER","case_sensitive":false,"whole_word":true,
+  }));
+  let hits = dispatch(state, "main", hit).await.unwrap();
+  assert_eq!(to_value(hits).unwrap(), json!({"ranges":[-80,-75]}));
+  let rows = dispatch(state, "main", page()).await.unwrap();
+  assert_eq!(to_value(rows).unwrap()["rows"][0]["text"], "older");
+  dispatch(state, "main", request(json!({"kind":"release"})))
+    .await
+    .unwrap();
+  assert!(dispatch(state, "main", page()).await.unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]

@@ -2,6 +2,7 @@ use ctmux_client::session::{CreateSessionRequest, SessionClient, SessionId};
 use ctmux_client::view::ViewClient;
 pub mod archives;
 pub mod cache;
+pub mod history_find;
 pub mod inspection;
 pub mod views;
 
@@ -707,11 +708,19 @@ pub async fn request_attachment_checkpoint(
   request: CheckpointRequestDto,
 ) -> CommandResult<()> {
   let actor = state.actor(window.label(), &request.attachment_id)?;
-  match request.history_rows {
-    Some(rows) => actor.control.request_history_rows(rows).await,
+  let result = match request.history_rows {
+    Some(rows) => {
+      actor.history_find.request(rows, request.find_id);
+      actor.control.request_history_rows(rows).await
+    }
     None => actor.control.request_checkpoint().await,
+  };
+  if result.is_err()
+    && let Some(id) = request.find_id
+  {
+    actor.history_find.release(id);
   }
-  .map_err(CommandErrorDto::attachment_command)
+  result.map_err(CommandErrorDto::attachment_command)
 }
 
 #[tauri::command]

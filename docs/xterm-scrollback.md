@@ -20,10 +20,11 @@ open with 64 rows and accumulate 256 without another request.
 - Scrolling within a screen of the top asks for roughly four times the
   loaded depth. A pane remembers when its buffer filled even if the
   daemon reported no older rows when the shell first opened.
-- Find and Select All request all retained rows. A frozen viewport,
-  selection or active search can keep the larger buffer through new
-  output. Once the user returns to the bottom and finishes reviewing,
-  the next write releases the extra rows. Older peers keep full capacity.
+- Find requests all retained rows and can keep the older ones in Rust.
+  Select All expands xterm. A frozen viewport, selection or active search
+  can keep a larger buffer through new output. Once the user returns to
+  the bottom and finishes reviewing, the next write releases the extra
+  rows. Older peers keep full capacity.
 - The [local preview](../ctmux/client/src/cache/preview.rs) returns up to
   64 logical lines within 16 KiB, including line separators. For large
   ordinary files Rust seeks to the last 64 KiB of committed data. A
@@ -55,7 +56,49 @@ opens the replacement display before finishing the grid. It replays new
 output and publishes only after catching up with the live sequence.
 A generation change discards the previous history and selection.
 
-## Measurements
+## Finding older output
+
+[Proposal 0024](proposals/0024-bounded-history-review.md) splits the
+search at a logical line boundary. On an 80 × 24 terminal with 10,000
+saved rows, a jump to row 123 typically sends 256 recent rows and one
+72-row page to JavaScript. Later searches reuse the verified window.
+The user can keep reading the page after closing Find.
+
+We measured four runs per configuration in fresh WebKitGTK processes,
+alternating their order. After the initial 64-row preview we searched
+for `build 00123`. The table gives medians through the visible highlight.
+
+| First deep match | Merged renderer (`5666d423`) | Rust-backed Find |
+| --- | ---: | ---: |
+| Additional rows into JavaScript | 10,000 | 328 |
+| JSON reply bytes | 1,952,275 | 66,289 |
+| Elapsed | 1,115 ms | 193 ms |
+| WebKit CPU | 760 ms | 295 ms |
+| Peak WebKit RSS | 251 MiB | 217 MiB |
+
+The fixture generated 10,024 green lines using `build `, a five-digit
+row number and `crate compilation step completed` padded to 48 characters.
+The final 24 lines formed the screen. We fed the fixture through AVT,
+ran the desktop's Rust search and page methods and passed JSON replies
+to the real renderer over a local test pipe. We sampled web process RSS
+every 25 ms. The totals include local search, serialization, the test
+bridge, parsing, xterm writes and rendering. They exclude the initial
+preview, Tauri transport, daemon work, disk and SSH. WebKit memory
+excludes Rust's shared decoded rows. Timings varied with system load.
+In an earlier set of four runs during development the same search took
+968 ms and 122 ms respectively. The row and byte counts were identical.
+
+We also tried paging every screen in a separate renderer-only prototype.
+With prepared replies, reading every screen of a 10,000-row log took
+6.65 s with pages and 6.82 s with a single fill. Overlapping reads raised
+WebKit CPU from 3.31 s to 4.57 s. Ordinary scrolling continues to expand
+the live buffer. Only Find uses the read-only page.
+
+The [native tests](../apps/desktop/src-tauri/src/state/history_find/tests.rs)
+and [renderer tests](../apps/desktop/src/features/terminal/terminalFind.test.ts)
+cover the split, replay, cancellation, selection and fallback behavior.
+
+## Fill and refresh measurements
 
 We compared `906998d816` with the updated desktop on 31 December 2026.
 Each time below is the median of four runs. Elapsed time includes JSON

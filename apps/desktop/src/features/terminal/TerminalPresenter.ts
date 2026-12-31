@@ -1,4 +1,4 @@
-import type { AdvanceEvent, TerminalHistoryRow, TerminalSize } from "../../lib/types";
+import type { AdvanceEvent, HistoryReadyEvent, TerminalHistoryRow, TerminalSize } from "../../lib/types";
 import { MAX_HISTORY_ROWS, type WindowCoverage } from "./HistoryWindow";
 import type { HistoryAnchor } from "./historyBuffer";
 import { historyRowAnsi } from "./historyStyle";
@@ -78,7 +78,7 @@ export interface HistoryPresentation {
   scrollback_limit: string;
 }
 
-export type HistoryReady = Pick<HistoryPresentation, "snapshot_id" | "rows">;
+export type HistoryReady = Pick<HistoryReadyEvent, "snapshot_id" | "rows" | "find_prefix">;
 type HistoryBase = Omit<HistoryPresentation, "rows"> & {
   anchor?: HistoryAnchor;
   empty: boolean;
@@ -193,6 +193,7 @@ export class TerminalPresenter {
     sequence = "0",
     snapshot_id: string | null = null,
     coverage?: HistoryCoverage,
+    review_distance?: number,
   ): Promise<void> {
     const previous = this.previewPosition;
     const pending_preview = this.stage?.preview_rows;
@@ -213,7 +214,8 @@ export class TerminalPresenter {
       this.alignedHistory &&= matches && next === this.sequence && sameGeometry(terminalSize, this.terminalSize);
       const deferred = coverage && "deferred_rows" in coverage ? Number(coverage.deferred_rows) : 0;
       const retain = matches && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
-      const viewport_offset = replaced ? 0 : this.viewportOffset(previous);
+      const viewport_offset = replaced ? 0 : this.alignedHistory && review_distance !== undefined
+        ? review_distance : this.viewportOffset(previous);
       // With a bottom-aligned cursor xterm moves lines between the grid and
       // scrollback on resize. This grid is about to be replaced. Cancel any
       // partial escape and home outside origin mode before changing its height.
@@ -288,9 +290,12 @@ export class TerminalPresenter {
     return this.startHistory({ ...snapshot, snapshot_id: "", scrollback_limit: String(MAX_HISTORY_ROWS) }, { valid: current });
   }
 
-  async syncHistory({ snapshot_id, rows }: HistoryReady): Promise<boolean> {
+  async syncHistory({ snapshot_id, rows, find_prefix }: HistoryReady, verified?: () => void): Promise<boolean> {
     const base = this.historyBase;
     if (!base || base.snapshot_id !== snapshot_id) return false;
+    // This checkpoint deliberately leaves a prefix outside the live
+    // buffer. Rebuild just its suffix and mark the exact join before replay.
+    if (find_prefix) return this.startHistory({ ...base, rows }, { verified });
     const anchor = base.anchor;
     if (!anchor && !base.empty) return this.startHistory({ ...base, rows });
     let result: boolean | Promise<boolean> = false;
@@ -455,7 +460,7 @@ export class TerminalPresenter {
 
   private async startHistory(
     snapshot: HistoryPresentation,
-    { preview = false, valid }: { preview?: boolean; valid?: () => boolean } = {},
+    { preview = false, valid, verified }: { preview?: boolean; valid?: () => boolean; verified?: () => void } = {},
   ): Promise<boolean> {
     const sequence = BigInt(snapshot.sequence);
     if (this.disposed || sequence !== this.checkpointSequence ||
@@ -471,6 +476,7 @@ export class TerminalPresenter {
     };
     this.stage = stage;
     let committed = false;
+    let join: HistoryAnchor | undefined;
     try {
       // Inspect the primary grid even if this checkpoint displays an alternate
       // screen. Its first row may complete a wrapped prefix from history.
@@ -498,6 +504,7 @@ export class TerminalPresenter {
       await this.writeStage(stage, home);
       await this.writeStage(stage, snapshot.payload);
       await this.writeStage(stage, snapshot.input_prefix);
+      if (verified) join = stage.adapter.anchorHistory?.(snapshot.rows.length, 0);
       let replayed = 0;
       while (this.currentStage(stage)) {
         // Snapshot the end before yielding. Live writes only extend the
@@ -510,6 +517,7 @@ export class TerminalPresenter {
         // Only the ordered live-write barrier can publish a caught-up model.
         await this.enqueue(() => {
           if (!this.currentStage(stage) || replayed !== this.replayBytes) return;
+          if (verified && join?.matches(snapshot.rows, scrollback_limit)) verified();
           const previous = this.adapter;
           const offset = this.viewportOffset(this.previewPosition);
           try {
@@ -536,6 +544,7 @@ export class TerminalPresenter {
       // parser, acknowledgements, or input.
       return false;
     } finally {
+      join?.dispose();
       if (!committed) stage.adapter.dispose();
       if (this.stage === stage) {
         this.stage = null;

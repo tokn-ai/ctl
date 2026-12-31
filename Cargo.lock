@@ -1964,6 +1964,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
+ "icu_properties",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "percent-encoding",

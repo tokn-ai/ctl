@@ -56,6 +56,40 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ViewClient<S> {
       .await
   }
 
+  /// Send literal input to an exact terminal without taking its input lease.
+  /// With `if_idle`, the daemon refuses the write while an input lease is held.
+  ///
+  /// # Errors
+  /// Reports invalid input, unsupported contracts, rejection or transport errors.
+  /// A lost reply leaves delivery uncertain. The request is never retried.
+  pub async fn send_pane(
+    self,
+    terminal_id: TerminalId,
+    data: ctmux_proto::PaneInput,
+    if_idle: bool,
+  ) -> Result<ctmux_proto::PaneSent, ClientError> {
+    let size = data.0.len();
+    let response = request(
+      self.stream,
+      &self.identity,
+      ClientMessage::SendPane {
+        terminal_id: terminal_id.0.clone(),
+        data,
+        if_idle,
+      },
+    )
+    .await?;
+    match response {
+      ServerMessage::PaneSent { receipt } => {
+        if receipt.terminal_id != terminal_id.0 || receipt.bytes_written != size {
+          return Err(ClientError::InvalidPaneReceipt);
+        }
+        Ok(receipt)
+      }
+      response => Err(unexpected("pane_sent", &response)),
+    }
+  }
+
   /// Read rendered text by terminal ID or session selector, without acquiring a lease.
   /// With no line count, only the active screen is returned.
   ///

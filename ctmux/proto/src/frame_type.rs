@@ -80,6 +80,7 @@ frame_types! {
     SetDeliveryMode { .. } => "set_delivery_mode",
     SubscribeEvents { .. } => "subscribe_events",
     CapturePane { .. } => "capture_pane",
+    SendPane { .. } => "send_pane",
   }
 }
 
@@ -115,5 +116,6 @@ frame_types! {
     PaneEdited { .. } => "pane_edited",
     Event { .. } => "event",
     PaneCaptured { .. } => "pane_captured",
+    PaneSent { .. } => "pane_sent",
   }
 }

@@ -2218,6 +2218,50 @@ impl SessionManager {
       })
   }
 
+  /// Write to a live terminal ID only. Never interpret a session selector as
+  /// permission to send input to whichever pane happens to be first.
+  pub(crate) fn send_pane(
+    &self,
+    id: &str,
+    data: &[u8],
+    if_idle: bool,
+  ) -> Result<(), SessionManagerError> {
+    let terminal = lock(&self.inner.registry)
+      .terminals
+      .get(id)
+      .cloned()
+      .ok_or(SessionManagerError::PaneUnavailable)?;
+
+    // Match the attachment input lock order. Hold the lease lock through the
+    // write so an idle check cannot race a claim, even during reconnect grace.
+    let leases = lock(&terminal.leases);
+    if if_idle && leases.lease_owner(LeaseKind::Input).is_some() {
+      return Err(SessionManagerError::InputLeaseHeld);
+    }
+    let mut writer = lock(&terminal.writer);
+    {
+      // Revalidate after waiting for another write. A pane held for undo is
+      // no longer live. Never hold the registry across blocking PTY I/O.
+      let registry = lock(&self.inner.registry);
+      if !registry
+        .terminals
+        .get(id)
+        .is_some_and(|current| Arc::ptr_eq(current, &terminal))
+        || !terminal.is_running()
+        || registry
+          .sessions
+          .get(&lock(&terminal.owner).session_id)
+          .is_none_or(|session| session.closing)
+      {
+        return Err(SessionManagerError::PaneUnavailable);
+      }
+    }
+    writer
+      .write_all(data)
+      .and_then(|()| writer.flush())
+      .map_err(SessionManagerError::PaneWrite)
+  }
+
   pub fn session_count(&self) -> usize {
     let managed = lock(&self.inner.managed);
     let registry = lock(&self.inner.registry);
@@ -2462,6 +2506,12 @@ pub enum SessionManagerError {
   AlreadyExists { name: String },
   #[error("session '{selector}' was not found")]
   NotFound { selector: String },
+  #[error("no live pane with that terminal ID")]
+  PaneUnavailable,
+  #[error("the pane's input lease is held")]
+  InputLeaseHeld,
+  #[error("could not finish writing pane input: {0}")]
+  PaneWrite(std::io::Error),
   #[error("pane undo ticket is invalid or expired")]
   PaneUndoUnavailable,
   #[error("could not create PTY: {0}")]

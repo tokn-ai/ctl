@@ -66,7 +66,9 @@ command registry/parser; related UI flows may still use the operation.
 | `layout.get` | `ctmux view`; archive capture before `ctmux kill` | View inspection | Session selection and refresh | ctmuxd |
 | `layout.update` | No direct command | Layout replacement with expected revision | No direct command | ctmuxd |
 | `layout.merge` | `ctmux merge` | Session merge | No direct command | ctmuxd |
-| `terminal.capture` | [`ctmux capture-pane`](../ctmux/cli/README.md#capture-pane-text) | No direct command | No direct command | ctmuxd |
+| `terminal.list` | `ctl pane list`, `ctmux list-panes` | No direct command | `list-panes` | ctmuxd event snapshot for the CLI |
+| `terminal.send` | `ctl pane send`, [`ctmux send-pane`](../ctmux/cli/README.md#send-pane-input) | No direct command | No direct command | ctmuxd |
+| `terminal.capture` | `ctl pane capture`, [`ctmux capture-pane`](../ctmux/cli/README.md#capture-pane-text) | No direct command | No direct command | ctmuxd |
 | `terminal.split` | `ctmux split` | Terminal controls | `split-window` | ctmuxd |
 | `terminal.promote` | `ctmux promote` | Terminal promotion | No direct command | ctmuxd |
 | `terminal.move/float/detach/dock` | `ctmux move-pane/float-pane/detach-pane/dock-pane` | **Arrange pane…** | `move-pane`, `float-pane`, `detach-pane`, `dock-pane` | ctmuxd |
@@ -108,7 +110,7 @@ the proposal status.
 | `host status/connect/disconnect`; desktop connection flows | `ctl_client::connection::ConnectionClient` | Target selection, prompts, and presentation |
 | `ctmux list/new/rename-session/kill/attach`; desktop and TUI session flows | `ctmux_client::session::SessionClient` | Target selection, UI session lifecycle, confirmations, and presentation; desktop has no rename entry |
 | `ctmux --resume`; `ctl ctmux --resume`; `ctl shell --resume` | Shared TUI `StartupMode::Resume`, using session list/create/attach APIs | Startup presentation and host/endpoint selection |
-| `ctmux view/capture-pane/split/promote/merge/kill-terminal` and pane edits, desktop and TUI view actions | `ctmux_client::view::ViewClient` | Target selection, geometry/cwd policy, confirmations, and focus/reconciliation |
+| `ctmux view/capture-pane/send-pane/split/promote/merge/kill-terminal` and pane edits, desktop and TUI view actions | `ctmux_client::view::ViewClient` | Target selection, geometry/cwd policy, confirmations, and focus/reconciliation |
 | Attachment input, PTY resize, zoom, pane/divider resize, swap/break, detach, leases, and checkpoint recovery | `ctmux_client::AttachmentControl` | Controller ownership, presentation acknowledgements, and authoritative outcome events |
 | `ctmux state`; desktop session metadata | `ctmux_client::get_shell_state` | Target selection and presentation |
 | Local `components status`; desktop local About rows | `ctl_client::component_status::observe_local` passively inspects the chosen owner endpoint | Available-helper discovery, compatibility/status presentation, and desktop SSH/VPN owner selection |
@@ -271,6 +273,8 @@ fn new(stream: S, identity: ClientIdentity) -> Self;
 async fn get(self, session_id: SessionId) -> Result<ViewInfo, ClientError>;
 async fn capture_pane(self, session: impl Into<String>, lines: Option<u16>, join_wrapped: bool)
   -> Result<PaneCapture, ClientError>;
+async fn send_pane(self, terminal_id: TerminalId, data: PaneInput, if_idle: bool)
+  -> Result<PaneSent, ClientError>;
 async fn split(self, request: SplitTerminalRequest) -> Result<ViewInfo, ClientError>;
 async fn edit_pane(self, edit: PaneEdit) -> Result<PaneReceipt, ClientError>;
 async fn update(self, request: UpdateViewRequest) -> Result<ViewInfo, ClientError>;
@@ -289,6 +293,13 @@ preserved. Split retains argv boundaries, cwd, axis, and geometry. Layout
 update retains the exact expected revision and complete layout, including split
 weights; existing negotiated-contract checks and owner validation remain in
 force. A stale revision is never retried against a newer snapshot.
+
+The grouped `ctl session` and `ctl pane` commands use the same actions as
+`ctl ctmux`. `pane list` consumes one layout and presence snapshot from
+`EventStream`. `pane watch ID` keeps the subscription open for a terminal.
+Sending input requires [ctmux 1.5.34](ctmux-protocol.md#pane-input-in-1534).
+The client validates the input length and the exact terminal ID and byte
+count in the receipt. The optional guard checks for an existing input lease.
 
 CLI uses the API for its view/terminal commands and the view lookup before
 session termination/archive capture. Desktop and TUI use the view and pane

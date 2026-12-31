@@ -302,6 +302,32 @@ with the full build 33 offer and client name `ctmux`. For an agent watching
 for a prompt, keeping an event subscription open and capturing on demand
 avoids repeating that exchange on every poll.
 
+## Pane input in ctmux 1.5.34
+
+[`ctl pane send`](ctmux-protocol.md#pane-input-in-1534) makes one request
+on a fresh connection. The daemon writes to the PTY and returns the
+terminal ID and byte count. There is no attachment, checkpoint or history
+transfer. The table uses a 36-byte terminal ID. Frame sizes include the
+four-byte length prefix and exclude connection setup.
+
+| Input | PTY bytes | Request | Receipt |
+| --- | ---: | ---: | ---: |
+| `--key Ctrl+C` | 1 | 93 B | 107 B |
+| `'cargo test' --enter` | 11 | 99 B | 108 B |
+| `'cargo test' --enter --if-idle` | 11 | 114 B | 108 B |
+| 1 KiB of ASCII via `--stdin` | 1,024 | 1,111 B | 110 B |
+| 64 KiB of UTF-8 via `--stdin` | 65,536 | 65,623 B | 111 B |
+
+Unescaped text adds 87 bytes of request framing and metadata. JSON
+represents carriage return as `\r` and Ctrl+C as `\u0003`. The 64 KiB
+limit applies to decoded bytes. In the worst case, 65,536 NUL bytes fill
+a 393,303-byte request.
+
+Each invocation also exchanged a 333-byte handshake and a 735-byte
+acceptance. The full `cargo test` write therefore used 1,275 bytes.
+Send text and Enter together to save a second connection. Use a regular
+attachment for interactive typing.
+
 ## Measurement scope
 
 The baseline was measured on Linux on 29 December 2026 with Rex Server 1.0.1 (API revision
@@ -312,7 +338,9 @@ and the repository's locked dependency versions. The history and event follow-up
 development builds of `ctmuxd` (contracts `1.5.30`, build 30 and `1.5.31`,
 build 31) with Rust 1.99.0. The pane capture measurement used `ctmuxd`
 contract `1.5.33` (build 33) and `/bin/sh` printing `%060d\n` for 1 through
-1,000. All runs used isolated local Unix sockets. For paired comparisons,
+1,000. The input measurements used `ctl` and `ctmuxd` with contract
+`1.5.34` (build 34), daemon frame counters and a raw Python PTY reader
+checking delivered bytes. All runs used isolated local Unix sockets. For paired comparisons,
 a Python process wrote identical bytes to each raw PTY. The probes counted
 application frames including [WebSocket framing](https://www.rfc-editor.org/rfc/rfc6455#section-5.2)
 and client masking or the ctmux length prefix. Byte counts vary with

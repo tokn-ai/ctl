@@ -27,7 +27,10 @@ Contract `1.5.31` adds [read-only event subscriptions](rex-wire.md#event-subscri
 
 Contract `1.5.32` adds [anchored moves, floating panes, detachment and undo](rex-panes.md).
 The panes still belong to one view per session. Contract `1.5.33` adds
-[read-only pane capture](rex-wire.md#pane-capture-in-ctmux-1533).
+[read-only pane capture](rex-wire.md#pane-capture-in-ctmux-1533). Contract `1.5.34` adds
+[one-shot input](ctmux-protocol.md#pane-input-in-1534). Scripts can use
+[`ctl session` and `ctl pane`](../ctl/cli/README.md#sessions-and-panes)
+on local and SSH targets.
 
 ## Architecture
 
@@ -85,7 +88,7 @@ reboot ends the original process in both products.
 
 | Goal | Rex | ctl and ctmux |
 | --- | --- | --- |
-| Run tests beside an editor | [`rex run`, `wait`, `capture` and `send`](https://www.superlogical.com/rex/docs/automate/shell-scripting) let a script start work, inspect a live pane and interact with it. `rex events` streams changes. | [`ctl ctmux split`](../ctmux/cli/src/lib.rs) can start a command beside a shell. Use `ctl exec` for a one-off result, or [`ctl task`](../README.md#managed-tasks) for named jobs, lifecycle controls and background logs. Use [`ctmux capture-pane`](../ctmux/cli/README.md#capture-pane-text) for rendered text and `ctmux events` to follow changes. Sending input still requires an attachment with an input lease. |
+| Run tests beside an editor | [`rex run`, `wait`, `capture` and `send`](https://www.superlogical.com/rex/docs/automate/shell-scripting) let a script start work, inspect a live pane and interact with it. `rex events` streams changes. | [`ctl pane split`](../ctl/cli/src/terminal.rs) can start a command beside a shell. Use `ctl exec` for a one-off result, or [`ctl task`](../README.md#managed-tasks) for named jobs, lifecycle controls and background logs. Use `ctl pane watch` for changes, `ctl pane capture` for rendered text and [`ctl pane send`](../ctmux/cli/README.md#send-pane-input) for explicit input by terminal ID. |
 | Reach a service on a private host | [Forward a port](https://www.superlogical.com/rex/docs/reference/mac-actions) and use SSH or a tailnet to reach the Rex server. | Save several SSH methods and gateways per host, route through [OpenConnect, OpenVPN or Tailscale](../README.md#managed-vpn), and manage [TCP and UDP forwards](../README.md#managed-port-forwards). Tailscale here can supply the route for SSH. |
 | Move a file or inspect a failure | [Drop a file or paste a screenshot](https://www.superlogical.com/rex) into a remote workflow. The server 1.1 preview adds browser and viewer blocks. | Open [source links at a line or column](../apps/desktop/README.md#visual-preview) on the originating host, preview Markdown and images, download the full file or transfer it with [`ctl scp`](../README.md#shells-commands-and-file-copies). |
 | Work from another device | [Mac, iPhone and iPad apps, Windows beta](https://www.superlogical.com/rex/docs/installation). Linux and FreeBSD can host servers. | [Desktop](../apps/desktop/README.md) on macOS, Linux and Windows, plus a keyboard-driven TUI over local IPC or SSH. The checkout includes [Windows shell profiles and Local WSL](../README.md#windows-shells-and-local-wsl). |

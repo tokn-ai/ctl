@@ -118,7 +118,7 @@ To send internet traffic from SOCKS clients through an [approved exit node](http
 | `"office-gateway"`, `"office-gateway.example.ts.net"` or a Tailscale IPv4 or IPv6 address | Select that peer by name or IP. The peer must offer exit routes. |
 | `"auto:any"` | Follow [Tailscale’s recommended exit node](https://tailscale.com/docs/features/exit-nodes/auto-exit-nodes) as it changes. Requires a tailnet with recommendations and an eligible gateway. |
 
-`--check` validates the selector syntax offline. At startup the proxy waits for the selected exit routes before announcing readiness. MagicDNS peer names still resolve directly. Other names use the exit node’s DNS proxy or the [resolvers configured for use with exit nodes](https://tailscale.com/docs/reference/dns-in-tailscale). Missing routes or DNS answers fail closed. SOCKS traffic never bypasses the tunnel to use the host’s LAN or DNS resolver.
+`--check` validates the selector syntax offline. After the node joins the tailnet, `vpnd` waits up to 15 seconds for Tailscale to select a gateway and install its routes. If either is missing, startup fails without announcing a SOCKS endpoint. MagicDNS peer names still resolve directly. Other names use the exit node’s DNS proxy or the [resolvers configured for use with exit nodes](https://tailscale.com/docs/reference/dns-in-tailscale). Missing routes or DNS answers fail closed. SOCKS traffic never bypasses the tunnel to use the host’s LAN or DNS resolver.
 
 Profiles from the earlier Rust client may keep the `experimental` field. It is ignored. The old identity format is incompatible with tsnet. Choose a new `state_file` and sign in once to create a new identity. The old file is left untouched.
 

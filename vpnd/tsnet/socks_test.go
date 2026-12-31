@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"tailscale.com/ipn"
 	"tailscale.com/tailcfg"
 )
 
@@ -224,19 +223,7 @@ func TestSOCKS(t *testing.T) {
 	}
 	control := controlServer(t)
 	p := profile{ControlURL: control.HTTPTestServer.URL, Hostname: "peer", AuthKey: "test-credential"}
-	peer := startNode(t, p)
-	route := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
-	status, err := peer.client.Status(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := peer.client.EditPrefs(t.Context(), &ipn.MaskedPrefs{
-		Prefs:              ipn.Prefs{AdvertiseRoutes: route},
-		AdvertiseRoutesSet: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	control.SetSubnetRoutes(status.Self.PublicKey, route)
+	peer, _ := routedPeer(t, control, p.Hostname, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
 	serveRoutedTCP(peer, "192.0.2.1:8081")
 	ln, err := peer.server.Listen("tcp", ":8081")
 	if err != nil {

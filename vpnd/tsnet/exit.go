@@ -78,24 +78,34 @@ func (n *node) configureRoutes() error {
 
 	// Automatic selection can take until the first netcheck report.
 	// Only announce SOCKS readiness once the exit routes are installed.
+	const unavailable = diagnostic("Tailscale exit node unavailable. Check that an approved exit node is online")
 	ctx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if n.hasExitRoutes() {
-			return nil
+		if n.canRouteDefaults() {
+			// Accepted subnets such as 0.0.0.0/1 and ::/1 can cover both
+			// probes while auto:any is still waiting for a recommendation.
+			// Only a real peer produces an ExitNodeStatus.
+			st, err := n.client.StatusWithoutPeers(ctx)
+			if err != nil {
+				return errors.Join(unavailable, err)
+			}
+			if st.ExitNodeStatus != nil {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
-			return diagnostic("Tailscale exit node unavailable. Check that an approved exit node is online")
+			return unavailable
 		case <-tick.C:
 		}
 	}
 }
 
-// The zero addresses test the default routes without sending any probes.
-func (n *node) hasExitRoutes() bool {
+// Check both address families without sending any probes.
+func (n *node) canRouteDefaults() bool {
 	return n.permits(netip.IPv4Unspecified()) && n.permits(netip.IPv6Unspecified())
 }
 
@@ -122,7 +132,7 @@ func newExitDNSDialer(s *tsnet.Server) *tsdial.Dialer {
 // Never use Server.LookupIP's fallback to the host resolver.
 func (n *node) queryExitDNS(host string, query []byte) (result, error) {
 	name, err := dnsname.ToFQDN(strings.ToLower(host))
-	if err != nil || n.exitDNS == nil || !n.hasExitRoutes() {
+	if err != nil || n.exitDNS == nil || !n.canRouteDefaults() {
 		return result{}, errUnroutable
 	}
 	sys := n.server.Sys()

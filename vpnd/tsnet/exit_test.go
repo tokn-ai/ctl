@@ -66,17 +66,22 @@ func exitControl(t *testing.T) *testcontrol.Server {
 
 func exitGateway(t *testing.T, control *testcontrol.Server, name string) (*node, *ipnstate.PeerStatus) {
 	t.Helper()
+	return routedPeer(t, control, name, tsaddr.ExitRoutes())
+}
+
+func routedPeer(t *testing.T, control *testcontrol.Server, name string, routes []netip.Prefix) (*node, *ipnstate.PeerStatus) {
+	t.Helper()
 	peer := startNode(t, profile{ControlURL: control.HTTPTestServer.URL, Hostname: name, AuthKey: "test-key"})
 	st, err := peer.client.Status(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := peer.client.EditPrefs(t.Context(), &ipn.MaskedPrefs{
-		Prefs: ipn.Prefs{AdvertiseRoutes: tsaddr.ExitRoutes()}, AdvertiseRoutesSet: true,
+		Prefs: ipn.Prefs{AdvertiseRoutes: routes}, AdvertiseRoutesSet: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	control.SetSubnetRoutes(st.Self.PublicKey, tsaddr.ExitRoutes())
+	control.SetSubnetRoutes(st.Self.PublicKey, routes)
 	return peer, st.Self
 }
 
@@ -172,6 +177,18 @@ func serveExitDNS(t *testing.T, control *testcontrol.Server, peer *node) {
 	control.SetDNSConfig(&tailcfg.DNSConfig{Proxied: true, Routes: map[string][]*dnstype.Resolver{
 		"exit.test.": {{Addr: "http://" + addr + "/dns-query", UseWithExitNode: true}},
 	}})
+}
+
+func TestExitNodeRequiresRecommendation(t *testing.T) {
+	if os.Getenv("VPND_TEST_BINARY") == "" {
+		t.Skip("run through cargo test -p vpnd --test tailscale")
+	}
+	control := exitControl(t)
+	routedPeer(t, control, "ordinary", []netip.Prefix{netip.MustParsePrefix("0.0.0.0/1"), netip.MustParsePrefix("::/1")})
+	checkStartupFailure(t, profile{
+		ControlURL: control.HTTPTestServer.URL, Hostname: "client", AuthKey: "fixture",
+		AcceptRoutes: true, ExitNode: "auto:any",
+	}, "exit node unavailable")
 }
 
 func TestExitNodeSOCKS(t *testing.T) {

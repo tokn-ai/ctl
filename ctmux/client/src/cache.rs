@@ -2,8 +2,10 @@
 //! New snapshots replace history instead of stitching equal text. Data commits
 //! precede the atomic current manifest, so interrupted tails remain invisible.
 mod compact_archive;
+mod preview;
 mod retained;
 
+pub use preview::CacheView;
 use retained::RetainedHistory;
 
 use crate::{
@@ -226,6 +228,10 @@ pub struct CachedPresentation {
   pub terminal_id: String,
   pub checkpoint: TerminalCheckpoint,
   pub history: Vec<String>,
+  /// Physical rows, when an explicit scrollback read has a synced projection.
+  pub rows: Option<Vec<TerminalHistoryRow>>,
+  /// More local history is available on demand behind the preview.
+  pub history_deferred: bool,
   /// The last synchronized scrollback generation, when known.
   pub history_generation: Option<u64>,
   /// The preview is incomplete or its continuity cannot be verified.
@@ -1764,6 +1770,20 @@ impl CacheStore {
     session_id: &str,
     terminal_id: Option<&str>,
   ) -> io::Result<Option<CachedPresentation>> {
+    self.load_view(host_key, session_id, terminal_id, CacheView::Lines)
+  }
+
+  /// Read the screen and its history from a single committed cache version.
+  ///
+  /// # Errors
+  /// Returns storage or corrupt-record errors.
+  pub fn load_view(
+    &self,
+    host_key: &str,
+    session_id: &str,
+    terminal_id: Option<&str>,
+    view: CacheView,
+  ) -> io::Result<Option<CachedPresentation>> {
     if session_id.starts_with(ARCHIVE_ID_PREFIX) {
       return Ok(None);
     }
@@ -1796,36 +1816,7 @@ impl CacheStore {
         )
       });
       if let Some((directory, current)) = candidates.into_iter().next() {
-        let (mut lines, history_generation) = current.preview_lines(&directory)?;
-        // Older archives may retain more; the renderer still receives a bounded tail.
-        if lines.len() > 10_000 {
-          lines.drain(..lines.len() - 10_000);
-        }
-        if !current.wrapped_prefix.is_empty() {
-          lines.push(current.wrapped_prefix.clone());
-        }
-        // The disk and archive flag includes ordinary retention. A previous
-        // generation covering a pending transfer is still an incomplete view.
-        let complete = current.history_synced
-          && current.retained_history.is_none()
-          && !current.replay_truncated
-          && (current.history_manifest.is_none() || history_generation.is_some());
-        let history_gap = !complete && (current.history_gap || current.history_manifest.is_some());
-        return Ok(Some(CachedPresentation {
-          history_generation,
-          terminal_id: current.identity.terminal_id,
-          checkpoint: TerminalCheckpoint {
-            format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
-            format_version: 1,
-            sequence: current.sequence,
-            terminal_size: current.identity.terminal_size,
-            payload: current.payload.into_bytes(),
-            input_prefix: current.pending_utf8,
-          },
-          history: lines,
-          history_gap,
-          history_limited: complete && current.history_gap,
-        }));
+        return current.presentation(&directory, view).map(Some);
       }
     }
     Ok(None)

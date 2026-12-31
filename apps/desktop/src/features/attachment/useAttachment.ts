@@ -66,6 +66,13 @@ import { useAttachmentDelivery } from "./useAttachmentDelivery";
 
 const INITIAL_STATE = initialAttachmentState();
 
+function historyReader(host_key: string, session_id: string, terminal_id: string) {
+  return async () => {
+    const response = await sessionCache({ kind: "load", host_key, session_id, terminal_id, full_history: true });
+    return response.kind === "loaded" ? response.cache : null;
+  };
+}
+
 function observedInputLease(lease: LeaseStatus): LeaseStatus {
   const control = lease.input_control;
   if (!control?.pending) return lease;
@@ -1002,6 +1009,9 @@ export function useAttachment(
               { preview_terminal_id: cached.terminal_id, generation: cached.history_generation },
             );
             if (generation !== generationRef.current) return;
+            if (cached.history_deferred) {
+              renderer.bindHistoryCache?.(historyReader(targetKey(session.target), session.session_id, cached.terminal_id), true);
+            }
             cache_preview = { terminal_id: cached.terminal_id, sequence: cached.checkpoint.sequence };
             setState((current) => ({
               ...current, history_gap: cached.history_gap, history_limited: cached.history_limited ?? false,
@@ -1125,8 +1135,17 @@ export function useAttachment(
         requiredSessionIdRef.current = null;
         unclaimed_attachment_id = null;
         const attachment_id = result.attached.attachment_id;
-        const unbind = renderer.bindHistoryRequest?.((history_rows) =>
-          requestAttachmentCheckpoint({ attachment_id, history_rows }));
+        const { session: attached, history_windows } = result.attached;
+        if (attached.terminal_id) {
+          renderer.bindHistoryCache?.(historyReader(targetKey(session.target), attached.session_id, attached.terminal_id));
+        }
+        const unbind = renderer.bindHistoryRequest?.(
+          // A cursor-only reconnect can inherit a short buffer from a newer
+          // peer. Older peers can serve a full checkpoint without a budget.
+          (history_rows) => requestAttachmentCheckpoint(history_windows === false
+            ? { attachment_id } : { attachment_id, history_rows }),
+          history_windows,
+        );
         const close = result.close;
         closeChannelRef.current = () => { unbind?.(); close(); };
         setInputLease(result.attached.attachment_id, result.attached.input_lease);

@@ -436,6 +436,7 @@ pub struct CachePreviewCursorDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OpenAttachmentResponseDto {
   pub attachment_id: String,
+  pub history_windows: bool,
   pub session: SessionDto,
   pub replay_from: String,
   pub history_gap: bool,
@@ -453,6 +454,9 @@ impl OpenAttachmentResponseDto {
   ) -> Self {
     Self {
       attachment_id,
+      history_windows: ctmux_proto::supports_history_window(
+        attached.handshake_info.protocol_version,
+      ),
       session: SessionDto::new(attached.session.clone(), target),
       replay_from: attached.replay_from.to_string(),
       history_gap: attached.history_gap,

@@ -1,12 +1,13 @@
-import { HistoryWindow, type RequestHistory } from "./HistoryWindow";
+import { HistoryWindow, MAX_HISTORY_ROWS, type RequestHistory } from "./HistoryWindow";
 import { ActivityReader } from "./activityReader";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type IBufferRange, type IDisposable } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
-import type { FileLink, AdvanceEvent, SessionSummary, TerminalSize } from "../../lib/types";
+import { decodeBase64, encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
+import type { CachedSessionPresentation, FileLink, AdvanceEvent, SessionSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 import { captureHistoryRow } from "./historyStyle";
+import { anchorHistory, setHistoryCapacity } from "./historyBuffer";
 import { captureHistorySelection, restoreHistoryReview } from "./historyReview";
 import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
@@ -27,7 +28,6 @@ import {
 export type { TerminalFindStatus } from "./terminalFind";
 export type { LatestOutputStatus } from "./latestOutput";
 
-const DEFAULT_SCROLLBACK_LINES = 10_000;
 const MAX_TERMINAL_DIMENSION = 65_535;
 
 // xterm 6 rounds the entire canvas to CSS pixels. Its CSS cell width is
@@ -76,6 +76,8 @@ function fitViewport(viewport: HTMLElement, cell: CellMetrics) {
   };
 }
 
+type ReadCache = () => Promise<CachedSessionPresentation | null>;
+
 interface CachedTerminal {
   identity: symbol;
   container: HTMLElement;
@@ -87,6 +89,7 @@ interface CachedTerminal {
   is_local: boolean;
   terminal_id?: string;
   preview_terminal_id?: string;
+  disk?: { read: ReadCache; preview: boolean; loading?: boolean };
 }
 
 function resumableCursor(terminal: CachedTerminal | null | undefined): string | null {
@@ -223,10 +226,58 @@ export class XtermRenderer {
     const cached = this.active;
     const buffer = terminal.buffer.active;
     if (!cached || this.adapters.get(cached.container) !== terminal || buffer.type !== "normal") return false;
+    const disk = cached.disk;
+    if (!cached.historyWindow.online && disk && (full || buffer.viewportY <= terminal.rows) &&
+      (disk.preview || cached.historyWindow.hasOlder(buffer.baseY))) {
+      if (!disk.loading) void this.expandCache(cached, disk);
+      return true;
+    }
     return cached.historyWindow.read(buffer.baseY, buffer.viewportY, terminal.rows, full);
   }
 
-  bindHistoryRequest(request: RequestHistory) { return this.active?.historyWindow.bind(request); }
+  bindHistoryCache(read: ReadCache, preview = false): void {
+    this.bindCache(this.active, read, preview);
+  }
+
+  private bindCache(cached: CachedTerminal | null, read: ReadCache, preview = false): void {
+    // An open response can arrive before its first live checkpoint. Keep
+    // the preview accessible if that transport closes in between.
+    if (cached) cached.disk = { read, preview: preview || !!cached.disk?.preview };
+  }
+
+  private async expandCache(cached: CachedTerminal, disk: NonNullable<CachedTerminal["disk"]>): Promise<void> {
+    disk.loading = true;
+    const version = cached.presentation_version;
+    const current = () => !this.disposed && cached.disk === disk && !cached.historyWindow.online &&
+      cached.presentation_version === version;
+    try {
+      const saved = await disk.read();
+      const terminal = this.adapters.get(cached.container);
+      if (!saved || !terminal || !current() || saved.terminal_id !== (cached.terminal_id ?? cached.preview_terminal_id)) return;
+      // A live buffer may only expand from a synchronized physical projection.
+      // Old, line-only caches remain readable as disk previews.
+      if (!disk.preview && (!saved.rows || saved.history_gap || saved.rows.length <= terminal.buffer.normal.baseY)) return;
+      const { checkpoint } = saved;
+      const restored = await cached.presenter.expandCache({
+        terminal_size: checkpoint.terminal_size, sequence: checkpoint.sequence,
+        payload: decodeBase64(checkpoint.payload_base64), input_prefix: decodeBase64(checkpoint.input_prefix_base64),
+        rows: saved.rows ?? saved.history.map((text) => ({ text, wrapped: false })),
+      }, saved.history_generation, current);
+      const expanded = this.adapters.get(cached.container);
+      if (!restored || !expanded || !current()) return;
+      cached.historyWindow.reviewedCache(expanded.buffer.normal.baseY);
+      if (cached.historyWindow.selectAll && cached === this.active && expanded.buffer.active.type === "normal") expanded.selectAll();
+      cached.historyWindow.selectAll = false;
+      cached.disk = undefined;
+    } catch {
+      // A missing or corrupt optional cache must leave the live screen usable.
+    } finally {
+      disk.loading = false;
+      if (current()) cached.historyWindow.selectAll = false;
+    }
+  }
+
+  bindHistoryRequest(request: RequestHistory, windows?: boolean) { return this.active?.historyWindow.bind(request, windows); }
   historyDepth() { return this.active?.historyWindow.depth; }
 
   private activeInput() {
@@ -476,7 +527,8 @@ export class XtermRenderer {
       write: (data, sequence, sequence_start, kind) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start, kind)),
       restoreCheckpoint: (...args) => this.restoreTerminal(terminal(), ...args),
       syncHistory: (snapshot) => this.installHistory(current(), snapshot),
-      bindHistoryRequest: (request) => current()?.historyWindow.bind(request),
+      bindHistoryRequest: (request, windows) => current()?.historyWindow.bind(request, windows),
+      bindHistoryCache: (read, preview) => this.bindCache(current(), read, preview),
       historyDepth: () => current()?.historyWindow.depth,
       pendingHistory: () => current()?.presenter.pendingHistory() ?? null,
       historyBytes: () => current()?.presenter.historyBytes() ?? null,
@@ -643,7 +695,10 @@ export class XtermRenderer {
     const preview = coverage && "preview_terminal_id" in coverage;
     return this.applyToTerminal(terminal, preview ? null : sequence, (presenter, cached) => {
       if (preview) cached.preview_terminal_id = coverage.preview_terminal_id;
-      else cached.historyWindow.replace(snapshot_id, snapshot_id !== null ? coverage : undefined);
+      else {
+        if (cached.disk) cached.disk.preview = false;
+        cached.historyWindow.replace(snapshot_id, snapshot_id !== null ? coverage : undefined);
+      }
       return cached.latest_output.restore(() =>
         presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id, coverage));
     });
@@ -658,6 +713,11 @@ export class XtermRenderer {
     const terminal = this.adapters.get(cached.container);
     const history = cached.historyWindow;
     if (!terminal || !history.installed(snapshot.snapshot_id, terminal.buffer.normal.baseY)) return false;
+    this.applyHistoryCapacity(terminal, history, false);
+    history.observe(terminal.buffer.normal.baseY, terminal.options.scrollback);
+    // A search may have started on the disk preview before this attachment
+    // knew that the live daemon had additional rows.
+    if (!history.expanding && history.online && this.terminalFind.searching(terminal)) this.readHistory(terminal, true);
     if (history.selectAll && cached === this.active && terminal.buffer.active.type === "normal") {
       terminal.selectAll();
       // An intermediate window may have completed before the queued full request.
@@ -666,6 +726,13 @@ export class XtermRenderer {
       history.selectAll = false;
     }
     return true;
+  }
+
+  private applyHistoryCapacity(terminal: Terminal, history: HistoryWindow, live: boolean): void {
+    const buffer = terminal.buffer.normal;
+    const reviewing = buffer.viewportY < buffer.baseY || !!terminal.getSelectionPosition() || this.terminalFind.searching(terminal);
+    const capacity = history.capacity(terminal.rows, reviewing, live);
+    if (capacity !== undefined) setHistoryCapacity(terminal, capacity);
   }
 
   pendingHistory(): Promise<boolean> | null { return this.active?.presenter.pendingHistory() ?? null; }
@@ -786,13 +853,14 @@ export class XtermRenderer {
     const latest_output = new LatestOutput(() => {
       if (this.active?.container === container) this.publishLatestOutput();
     });
+    const historyWindow = new HistoryWindow();
     return {
       identity: Symbol(),
       container,
       latest_output,
-      historyWindow: new HistoryWindow(),
+      historyWindow,
       presenter: new TerminalPresenter(
-        (size, options) => this.createAdapter(container, latest_output, size, options),
+        (size, options) => this.createAdapter(container, latest_output, historyWindow, size, options),
         terminalSize,
       ),
       resume_from: null,
@@ -831,6 +899,7 @@ export class XtermRenderer {
   private createAdapter(
     container: HTMLElement,
     latest_output: LatestOutput,
+    history: HistoryWindow,
     terminalSize: TerminalSize,
     options: TerminalAdapterOptions = {},
   ): TerminalAdapter {
@@ -864,6 +933,7 @@ export class XtermRenderer {
       }
     };
     const activate = (scrollback_offset = 0, aligned = false) => {
+      prepareDisplay();
       // The user may have changed size while this history was replaying.
       applyFontSize();
       const previous = this.adapters.get(container);
@@ -902,7 +972,7 @@ export class XtermRenderer {
       fontFamily: '"Berkeley Mono", "SFMono-Regular", Consolas, monospace',
       fontSize: this.font_size,
       lineHeight: 1.18,
-      scrollback: options.scrollback_limit ?? DEFAULT_SCROLLBACK_LINES,
+      scrollback: options.scrollback_limit ?? MAX_HISTORY_ROWS,
       theme: {
         background: "#17191b",
         foreground: "#dedfe2",
@@ -930,14 +1000,19 @@ export class XtermRenderer {
     });
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
-    Terminal.strings.promptLabel = translate(this.locale, "session.terminal_input");
-    Terminal.strings.tooMuchOutput = translate(this.locale, "session.output_announcement_limit");
-    terminal.open(mount);
-    // xterm 6 measures new glyphs even when a hidden tab replays a checkpoint.
-    // A zero width adds a full cell of spacing until the next visible refresh.
-    // Only the measuring element needs layout. xterm removes it on disposal.
-    const width_cache = mount.querySelector<HTMLElement>(".xterm-width-cache-measure-container");
-    if (width_cache) mountForMeasurement(width_cache);
+    let links: ReturnType<typeof installTerminalLinks> | undefined;
+    const prepareDisplay = () => {
+      if (links) return;
+      Terminal.strings.promptLabel = translate(this.locale, "session.terminal_input");
+      Terminal.strings.tooMuchOutput = translate(this.locale, "session.output_announcement_limit");
+      terminal.open(mount);
+      // xterm 6 measures new glyphs even when a hidden tab replays a checkpoint.
+      // A zero width adds a full cell of spacing until the next visible refresh.
+      // Only the measuring element needs layout. xterm removes it on disposal.
+      const width_cache = mount.querySelector<HTMLElement>(".xterm-width-cache-measure-container");
+      if (width_cache) mountForMeasurement(width_cache);
+      links = installTerminalLinks(terminal, this.on_open_link, this.on_copy_text, this.on_open_file, () => this.locale);
+    };
     const activity = new ActivityReader(terminal);
     let last_top = terminal.buffer.active.viewportY;
     // Output, checkpoint hydration and adapter activation also move the
@@ -949,7 +1024,6 @@ export class XtermRenderer {
     mount.addEventListener("wheel", (event) => {
       if (event.deltaY < 0 && !event.ctrlKey && terminal.modes.mouseTrackingMode === "none") this.readHistory(terminal);
     }, { passive: true });
-    const links = installTerminalLinks(terminal, this.on_open_link, this.on_copy_text, this.on_open_file, () => this.locale);
     if (!options.background) activate();
     // xterm 6 fires onUserInput immediately before onData for keystrokes,
     // pastes and mouse input. The public onData also carries automatic
@@ -980,6 +1054,7 @@ export class XtermRenderer {
     const visible = () => this.active?.container === container && mount.parentElement === container && visibleInPane(mount);
 
     return {
+      prepareDisplay,
       activate,
       refresh: () => {
         applyFontSize();
@@ -988,11 +1063,7 @@ export class XtermRenderer {
       viewportOffset: () => terminal.buffer.active.baseY - terminal.buffer.active.viewportY,
       scrollbackDepth: () => terminal.buffer.active.type === "normal" ? terminal.buffer.active.baseY : null,
       copyPrimaryRows: () => primaryRows(terminal.buffer.normal.baseY, terminal.rows),
-      copyHistoryPrefix: (suffix, available) => {
-        const end = Math.max(0, terminal.buffer.normal.baseY - suffix);
-        const count = Math.min(end, available);
-        return primaryRows(end - count, count);
-      },
+      anchorHistory: (suffix, available) => anchorHistory(terminal, suffix, available),
       copyLines: () => {
         const buffer = terminal.buffer.active;
         return Array.from({ length: buffer.length }, (_, index) => buffer.getLine(index)?.translateToString(true) ?? "");
@@ -1005,10 +1076,12 @@ export class XtermRenderer {
         return history_bytes;
       },
       write: (data, callback, live_output) => {
-        const snapshot = live_output ? latest_output.beforeLiveWrite(terminal, visible) : undefined;
         projecting = true;
+        if (live_output) this.applyHistoryCapacity(terminal, history, true);
+        const snapshot = live_output ? latest_output.beforeLiveWrite(terminal, visible) : undefined;
         activity.recording = !!live_output;
         terminal.write(data, () => {
+          if (live_output) history.observe(terminal.buffer.normal.baseY, terminal.options.scrollback);
           last_top = terminal.buffer.active.viewportY;
           projecting = false;
           activity.recording = false;
@@ -1031,6 +1104,7 @@ export class XtermRenderer {
         restore?.(terminal);
         history_dirty = true;
         if (resized) {
+          history.observe(terminal.buffer.normal.baseY, terminal.options.scrollback);
           latest_output.afterWrite(terminal, undefined, false);
           this.terminalFind.changed(terminal, true);
         }
@@ -1044,10 +1118,10 @@ export class XtermRenderer {
           if (this.active?.container === container) this.bindActiveAdapter();
         }
         mount.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
-        links.dispose();
+        links?.dispose();
         // xterm removes document-level PTY mouse listeners when its protocol
         // resets; dispose alone leaves listeners from a lost release behind.
-        terminal.reset();
+        if (terminal.element) terminal.reset();
         terminal.dispose();
         mount.remove();
         measurement_host.remove();
@@ -1075,4 +1149,6 @@ export type AttachmentRenderer = Pick<XtermRenderer,
   "activateSession" | "adoptSession" | "resumeSequence" | "invalidateResumeSequence" |
   "write" | "restoreCheckpoint" | "recreate" | "resize" |
   "proposeDimensions" | "observeDimensions" | "focus"
-> & { historyBytes?(): number | null; hasContent?(): boolean; isFocused?(): boolean } & Partial<Pick<XtermRenderer, "activitySource" | "bindHistoryRequest" | "historyDepth" | "syncHistory" | "pendingHistory" | "cancelHistory">>;
+> & { historyBytes?(): number | null; hasContent?(): boolean; isFocused?(): boolean } & Partial<Pick<XtermRenderer,
+  "activitySource" | "bindHistoryRequest" | "bindHistoryCache" | "historyDepth" | "syncHistory" | "pendingHistory" | "cancelHistory"
+>>;

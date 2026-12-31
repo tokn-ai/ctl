@@ -199,6 +199,7 @@ export class TerminalFind {
   private selected: { range: IBufferRange; index: SearchIndex; shift: number } | undefined;
 
   getStatus = (): TerminalFindStatus => this.status;
+  searching(terminal: Terminal): boolean { return terminal === this.terminal && !!this.query.term; }
   subscribe = (listener: (status: TerminalFindStatus) => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

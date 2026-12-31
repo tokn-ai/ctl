@@ -1284,7 +1284,237 @@ describe("modified terminal selection", () => {
   });
 });
 
+describe("offline history demand", () => {
+  const saved = {
+    terminal_id: "pane", history_generation: "1", history_gap: false,
+    checkpoint: {
+      format: "vt", format_version: 1, sequence: "5", terminal_size: size,
+      payload_base64: btoa("live"), input_prefix_base64: "",
+    },
+    history: ["needle", "two", "three"],
+  };
+
+  async function preview() {
+    await renderer.restoreCheckpoint(size, ["three"], encoder.encode("live"), new Uint8Array(), "5", null,
+      { preview_terminal_id: "pane", generation: "1" });
+    return activeTerminal();
+  }
+
+  it.each(["find", "select", "cancel"])("completes %s against all cached rows", async (action) => {
+    const before = await preview();
+    const load = vi.fn().mockResolvedValue(saved);
+    renderer.bindHistoryCache(load, true);
+    if (action === "find") renderer.find({ term: "needle" });
+    else renderer.selectAllOutput();
+    if (action === "cancel") before.clearSelection();
+    await vi.waitFor(() => expect(activeTerminal().buffer.normal.baseY).toBe(3));
+    if (action === "find") await vi.waitFor(() => expect(renderer.getFindStatus().total).toBe(1));
+    if (action === "select") expect(activeTerminal().getSelection()).toMatch(/^needle/);
+    if (action === "cancel") expect(activeTerminal().hasSelection()).toBe(false);
+    expect(renderer.resumeSequence()).toBeNull();
+    activeTerminal().scrollToTop();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each(["reconnect", "resize", "write", "pane", "generation", "sequence", "failure"])(
+    "leaves the current display intact on a stale or failed disk read (%s)", async (change) => {
+      const before = await preview();
+      let finish!: (value: typeof saved | null) => void;
+      const read = new Promise<typeof saved | null>((resolve) => { finish = resolve; });
+      const load = vi.fn(() => read);
+      renderer.bindHistoryCache(load, true);
+      before.scrollToTop();
+      expect(load).toHaveBeenCalledOnce();
+      if (change === "reconnect") {
+        renderer.bindHistoryRequest(vi.fn(), true);
+        await renderer.restoreCheckpoint(size, [], encoder.encode("reconnected"), new Uint8Array(), "5", "new",
+          { generation: "1", total_rows: "0" });
+      }
+      if (change === "resize") await renderer.resize({ ...size, columns: 21 });
+      if (change === "write") await renderer.write(encoder.encode("!"), "6", "5", "raw");
+      const opened = terminals.length;
+      const writes = vi.spyOn(Terminal.prototype, "write");
+      finish(change === "failure" ? null : {
+        ...saved, terminal_id: change === "pane" ? "other" : "pane", history_generation: change === "generation" ? "0" : "1",
+        checkpoint: { ...saved.checkpoint, sequence: change === "sequence" ? "4" : "5" },
+      });
+      await read;
+      await Promise.resolve();
+      expect(writes).not.toHaveBeenCalled();
+      expect(terminals).toHaveLength(opened);
+      expect(activeTerminal()).toBe(before);
+      const buffer = before.buffer.normal;
+      expect(buffer.getLine(buffer.baseY)?.translateToString(true)).toBe(
+        change === "reconnect" ? "reconnected" : change === "write" ? "live!" : "live",
+      );
+    },
+  );
+
+  it("cancels a disk expansion already parsing when the new transport takes over", async () => {
+    const before = await preview();
+    renderer.bindHistoryCache(async () => saved, true);
+    before.scrollToTop();
+    await Promise.resolve();
+    expect(document.querySelector(".terminal-measurement")).not.toBeNull();
+    renderer.bindHistoryRequest(vi.fn(), true);
+    await vi.waitFor(() => expect(document.querySelector(".terminal-measurement")).toBeNull());
+    expect(activeTerminal()).toBe(before);
+    expect(before.buffer.normal.baseY).toBe(1);
+    expect(renderer.historyDepth()).toBeUndefined();
+  });
+});
+
 describe("expanding a verified scrollback window", () => {
+  async function startStreaming(windows = true, limit = 10000) {
+    const request = vi.fn().mockResolvedValue(undefined);
+    const unbind = renderer.bindHistoryRequest(request, windows);
+    const initial = activeTerminal();
+    await renderer.restoreCheckpoint(size, [], encoder.encode("first"), new Uint8Array(), "0", "empty", {
+      generation: "1", total_rows: "0", deferred_rows: "0", scrollback_limit: String(limit),
+    });
+    expect(await renderer.syncHistory({ snapshot_id: "empty", rows: [] })).toBe(true);
+    expect(activeTerminal()).toBe(initial);
+    let cursor = 0;
+    return { request, unbind, print: async (count: number) => {
+      const bytes = encoder.encode(Array.from({ length: count }, (_, index) => "\r\nline " + index).join(""));
+      const start = cursor;
+      cursor += bytes.length;
+      await renderer.write(bytes, String(cursor), String(start), "raw");
+      return String(cursor);
+    } };
+  }
+
+  it.each([true, false])("bounds a new shell only when the peer supports on-demand history (%s)", async (windows) => {
+    const { request, print } = await startStreaming(windows);
+    const sequence = await print(601);
+    const terminal = activeTerminal();
+    expect(terminal.buffer.normal.baseY).toBe(windows ? 256 : 600);
+    expect(terminal.buffer.normal.getLine(terminal.buffer.normal.baseY)?.translateToString(true)).toBe("line 599");
+    expect(request).not.toHaveBeenCalled();
+    terminal.scrollToTop();
+    if (!windows) {
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
+    expect(request).toHaveBeenCalledExactlyOnceWith(1024);
+    await renderer.restoreCheckpoint(size, [], encoder.encode("line 599\r\nline 600"), new Uint8Array(), sequence, "more", {
+      generation: "1", total_rows: "600", deferred_rows: "0", scrollback_limit: "10000",
+    });
+    const rows = Array.from({ length: 600 }, (_, i) => ({ text: i === 0 ? "first" : "line " + (i - 1), wrapped: false }));
+    expect(await renderer.syncHistory({ snapshot_id: "more", rows })).toBe(true);
+    const buffer = activeTerminal().buffer.normal;
+    expect(buffer.baseY).toBe(600);
+    expect(buffer.viewportY).toBe(344);
+    expect(buffer.getLine(buffer.viewportY)?.translateToString(true)).toBe("line 343");
+    activeTerminal().scrollToTop();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["search", "selection"])("requests all retained rows after local rotation on %s", async (action) => {
+    const { request, print } = await startStreaming();
+    await print(600);
+    if (action === "search") renderer.find({ term: "first" });
+    else renderer.selectAllOutput();
+    expect(request).toHaveBeenCalledExactlyOnceWith(10000);
+  });
+
+  it("releases a completed full search at the live edge and can fetch those rows again", async () => {
+    const { request, print } = await startStreaming();
+    const sequence = await print(601);
+    renderer.find({ term: "first" });
+    await renderer.restoreCheckpoint(size, [], encoder.encode("line 599\r\nline 600"), new Uint8Array(), sequence, "all", {
+      generation: "1", total_rows: "600", deferred_rows: "0", scrollback_limit: "10000",
+    });
+    const rows = Array.from({ length: 600 }, (_, i) => ({ text: i === 0 ? "first" : "line " + (i - 1), wrapped: false }));
+    expect(await renderer.syncHistory({ snapshot_id: "all", rows })).toBe(true);
+    await vi.waitFor(() => expect(renderer.getFindStatus().total).toBe(1));
+    const terminal = activeTerminal();
+    terminal.scrollToBottom();
+    await print(3);
+    expect(terminal.buffer.normal.baseY).toBe(603);
+    renderer.clearFind();
+    renderer.scrollOutput("End");
+    await print(3);
+    expect(terminal.buffer.normal.baseY).toBe(256);
+    expect(renderer.historyDepth()).toBeUndefined();
+    expect(request).toHaveBeenCalledExactlyOnceWith(10000);
+    terminal.scrollToTop();
+    expect(request.mock.calls).toEqual([[10000], [1024]]);
+  });
+
+  it("remembers evictions after a taller grid pulls history back into the viewport", async () => {
+    const { request, print } = await startStreaming();
+    await print(601);
+    await renderer.resize({ ...size, rows: 10 });
+    const buffer = activeTerminal().buffer.normal;
+    expect(buffer.baseY).toBeLessThan(256);
+    renderer.scrollOutput("Home");
+    expect(request).toHaveBeenCalledExactlyOnceWith(buffer.baseY * 4);
+  });
+
+  it("leaves custom tab stops and the live cursor intact during review and release", async () => {
+    const { print } = await startStreaming();
+    const seq = Number(await print(10));
+    const setup = encoder.encode("\x1b[3g\r");
+    await renderer.write(setup, String(seq + setup.length), String(seq), "raw");
+    const terminal = activeTerminal();
+    terminal.scrollToTop();
+    const offset = seq + setup.length;
+    await renderer.write(encoder.encode("\t"), String(offset + 1), String(offset), "raw");
+    expect(terminal.buffer.active.cursorX).toBe(19);
+    terminal.scrollToBottom();
+    await renderer.write(encoder.encode("\r\t"), String(offset + 3), String(offset + 1), "raw");
+    expect(terminal.buffer.active.cursorX).toBe(19);
+  });
+
+  it("lets a frozen viewport and selection survive a burst and returns to the live budget at the prompt", async () => {
+    const { request, print } = await startStreaming();
+    await print(200);
+    const terminal = activeTerminal();
+    terminal.scrollToLine(10);
+    terminal.select(0, 10, 6);
+    await print(400);
+    expect(terminal.buffer.normal.viewportY).toBe(10);
+    expect(terminal.getSelection()).toBe("line 9");
+    terminal.scrollToBottom();
+    await print(100);
+    expect(terminal.getSelection()).toBe("line 9");
+    terminal.clearSelection();
+    await print(1);
+    expect(terminal.buffer.normal.baseY).toBe(256);
+    expect(terminal.buffer.normal.viewportY).toBe(256);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("respects the daemon's smaller retention limit even in review", async () => {
+    const { request, print } = await startStreaming(true, 100);
+    await print(200);
+    activeTerminal().scrollToTop();
+    await print(20);
+    expect(activeTerminal().buffer.normal.baseY).toBe(100);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(["normal", "alternate"])("preserves scrolling margins and pending autowrap on the %s grid when limiting history", async (grid) => {
+    renderer.bindHistoryRequest(vi.fn().mockResolvedValue(undefined), true);
+    const frame = { ...size, rows: 4 };
+    const payload = (grid === "alternate" ? "\x1b[?1049h" : "") + "\x1b[2;3r\x1b[3;1H" + "x".repeat(20);
+    await renderer.restoreCheckpoint(frame, [], encoder.encode(payload), new Uint8Array(), "0", "base", {
+      generation: "1", total_rows: "1", deferred_rows: "0", scrollback_limit: "10000",
+    });
+    expect(await renderer.syncHistory({ snapshot_id: "base", rows: [{ text: "saved", wrapped: false }] })).toBe(true);
+    const terminal = activeTerminal();
+    expect(terminal.buffer.active.type).toBe(grid);
+    expect(terminal.buffer.active.cursorX).toBe(20);
+    if (grid === "normal") terminal.scrollToTop();
+    await renderer.write(encoder.encode("Y"), "1", "0", "raw");
+    const buffer = terminal.buffer.active;
+    expect(buffer.getLine(buffer.baseY + 1)?.translateToString(true)).toBe("x".repeat(20));
+    expect(buffer.getLine(buffer.baseY + 2)?.translateToString(true)).toBe("Y");
+    expect(buffer.cursorY).toBe(2);
+    expect(buffer.cursorX).toBe(1);
+  });
+
   function replace(id: string, depth: number) {
     const coverage = {
       generation: "3", total_rows: String(depth), deferred_rows: String(320 - depth), scrollback_limit: "10000",
@@ -1308,6 +1538,7 @@ describe("expanding a verified scrollback window", () => {
     expect(await renderer.syncHistory({ snapshot_id: "initial", rows })).toBe(true);
     const output = encoder.encode("\r\nnext\r\nnewest");
     await renderer.write(output, String(output.length), "0", "raw");
+    const previous = activeTerminal();
     expect(activeTerminal().buffer.normal.baseY).toBe(65);
     if (change === "invalidated") renderer.invalidateResumeSequence();
     const coverage = {
@@ -1319,10 +1550,100 @@ describe("expanding a verified scrollback window", () => {
     const suffix = [...rows.slice(1), { text: "live", wrapped: false }];
     expect(await renderer.syncHistory({ snapshot_id: "new", rows: suffix })).toBe(true);
     const current = activeTerminal().buffer.normal;
+    expect(activeTerminal() === previous).toBe(change === "same");
     expect(current.baseY).toBe(change === "same" ? 65 : 64);
     expect(current.getLine(0)?.translateToString(true)).toBe(change === "same" ? "row 0" : "row 1");
     expect(current.getLine(current.baseY - 1)?.translateToString(true)).toBe("live");
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(["equal", "text", "style", "wrapped", "trim"])("compares a verified suffix at its checkpoint while output advances (%s)", async (change) => {
+    const rows = [
+      { text: "prefix", wrapped: false },
+      { text: "wide 界e\u0301".padEnd(20), wrapped: false, styles: [{ start: 0, length: 4, style: { bold: true } }] },
+      { text: "last", wrapped: false },
+    ];
+    await replace("before", rows.length);
+    const opens = terminals.length;
+    expect(await renderer.syncHistory({ snapshot_id: "before", rows })).toBe(true);
+    // The scratch parser never opens an xterm display.
+    expect(terminals).toHaveLength(opens + 1);
+    const before = activeTerminal();
+    const marker = vi.spyOn(before, "registerMarker");
+    const suffix = rows.slice(1);
+    if (change === "text") suffix[0] = { ...suffix[0], text: "different" };
+    if (change === "style") suffix[0] = { ...suffix[0], styles: [] };
+    if (change === "wrapped") suffix[0] = { ...suffix[0], wrapped: true };
+    const coverage = {
+      generation: "3", total_rows: "2", deferred_rows: change === "trim" ? "0" : "1", scrollback_limit: "10000",
+    };
+    await renderer.restoreCheckpoint(size, [], encoder.encode("updated"), new Uint8Array([0xe2, 0x82]), "0", "after", coverage);
+    const bytes = new Uint8Array([0xac, ...encoder.encode("\r\nnext\r\nnewest")]);
+    const writing = renderer.write(bytes, String(bytes.length), "0", "raw");
+    expect(await renderer.syncHistory({ snapshot_id: "after", rows: suffix })).toBe(true);
+    await writing;
+    const current = activeTerminal();
+    expect(current === before).toBe(change === "equal");
+    expect(marker.mock.results[0].value.isDisposed).toBe(true);
+    const buffer = current.buffer.normal;
+    const first = change === "trim" ? 0 : 1;
+    if (first) expect(buffer.getLine(0)?.translateToString(true)).toBe("prefix");
+    expect(buffer.getLine(first)?.translateToString(true)).toBe(suffix[0].text);
+    expect(!!buffer.getLine(first)?.getCell(0)?.isBold()).toBe(change !== "style");
+    expect(buffer.getLine(first + 1)?.isWrapped).toBe(change === "wrapped");
+    expect(Array.from({ length: buffer.length - first - 1 }, (_, i) => buffer.getLine(first + i + 1)?.translateToString(true)))
+      .toEqual(["last", "updated€", "next", "newest"]);
+    expect(renderer.resumeSequence()).toBe(String(bytes.length));
+    expect(await renderer.syncHistory({ snapshot_id: "after", rows: suffix })).toBe(false);
+  });
+
+  it("rejects malformed styles on matching text and leaves the live terminal usable", async () => {
+    await replace("before", 1);
+    await install("before", 1);
+    const before = activeTerminal();
+    await replace("after", 1);
+    const styles = [{ start: 0, length: 1, style: { foreground: { kind: "indexed" as const, index: 256 } } }];
+    expect(await renderer.syncHistory({ snapshot_id: "after", rows: [{ text: "prompt", wrapped: false, styles }] })).toBe(false);
+    await renderer.write(encoder.encode("!"), "1", "0", "raw");
+    expect(activeTerminal()).toBe(before);
+    expect(before.buffer.normal.getLine(1)?.translateToString(true)).toBe("live!");
+    await install("after", 1);
+    expect(activeTerminal()).toBe(before);
+  });
+
+  it("retires an old marker and rejects its queued comparison even when the next snapshot has the same id", async () => {
+    await replace("initial", 64);
+    await install("initial", 64);
+    const terminal = activeTerminal();
+    const marker = vi.spyOn(terminal, "registerMarker");
+    await replace("refresh", 64);
+    expect(marker.mock.results[0].value.isDisposed).toBe(false);
+    const pending = renderer.syncHistory({ snapshot_id: "refresh", rows: [] });
+    await replace("refresh", 64);
+    expect(await pending).toBe(false);
+    expect(marker.mock.results[0].value.isDisposed).toBe(true);
+    await install("refresh", 64);
+    expect(activeTerminal()).not.toBe(terminal);
+  });
+
+  it.each([3, 10])("rebuilds only the surviving prefix when %i more lines rotate a full ring during verification", async (count) => {
+    const saved = Array.from({ length: 8 }, (_, i) => "old " + i);
+    const checkpoint = (id: string, depth: number) =>
+      renderer.restoreCheckpoint(size, [], encoder.encode("a\r\nb"), new Uint8Array(), "0", id, {
+        generation: "5", total_rows: String(depth), deferred_rows: String(8 - depth), scrollback_limit: "8",
+      });
+    const rows = (lines: string[]) => lines.map((text) => ({ text, wrapped: false }));
+    await checkpoint("before", 8);
+    await renderer.syncHistory({ snapshot_id: "before", rows: rows(saved) });
+    await checkpoint("short", 2);
+    const output = Array.from({ length: count }, (_, i) => "new " + i);
+    const bytes = encoder.encode("\r\n" + output.join("\r\n"));
+    await renderer.write(bytes, String(bytes.length), "0", "raw");
+    const suffix = ["corrected", "old 7"];
+    expect(await renderer.syncHistory({ snapshot_id: "short", rows: rows(suffix) })).toBe(true);
+    const buffer = activeTerminal().buffer.normal;
+    expect(Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true)))
+      .toEqual([...saved.slice(0, 6), ...suffix, "a", "b", ...output].slice(-10));
   });
 
   it("keeps exact coordinates even when every prompt matches and avoids activation demand", async () => {
@@ -1371,6 +1692,21 @@ describe("expanding a verified scrollback window", () => {
       expect(activeTerminal().hasSelection()).toBe(false);
     }
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("carries a search from a preview into the first verified window", async () => {
+    const request = vi.fn().mockResolvedValue(undefined);
+    await renderer.restoreCheckpoint(size, ["offline"], encoder.encode("preview"), new Uint8Array(), "0", null,
+      { preview_terminal_id: "pane", generation: "3" });
+    renderer.find({ term: "needle" });
+    renderer.bindHistoryRequest(request, true);
+    await replace("initial", 64);
+    await install("initial", 64);
+    expect(request).toHaveBeenCalledExactlyOnceWith(10000);
+    await replace("all", 320);
+    await install("all", 320);
+    await vi.waitFor(() => expect(renderer.getFindStatus().total).toBe(1));
+    expect(request).toHaveBeenCalledOnce();
   });
 });
 

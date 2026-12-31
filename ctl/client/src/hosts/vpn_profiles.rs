@@ -1,10 +1,11 @@
 //! Private saved profiles shared by VPN commands and host VPN routes.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::hosts::{ConnectionTargetDto, SavedVpnDocument, storage};
+use ctl_core::private_fs;
 use ctl_core::vpn_vault::{self, Key};
 use ctl_ipc::{VpnConnection, VpnSnapshot, VpnState};
 use sha2::{Digest as _, Sha256};
@@ -71,7 +72,7 @@ pub fn load_selected(path: &Path, id: &str) -> Result<VpnConnection, Error> {
 
 fn read(path: &Path) -> Result<Loaded, Error> {
   match fs::symlink_metadata(parent(path)) {
-    Ok(metadata) if !metadata.is_dir() || !safe_directory_permissions(&metadata) => {
+    Ok(metadata) if !private_fs::is_directory(&metadata) => {
       return Err(Error::UnsafeDirectory);
     }
     Ok(_) => {}
@@ -136,7 +137,7 @@ fn read_file(path: &Path) -> Result<Loaded, Error> {
     }
     Err(_) => return Err(Error::Unreadable),
   }
-  let file = private_options()
+  let file = private_fs::options()
     .read(true)
     .open(path)
     .map_err(|_| Error::Unreadable)?;
@@ -387,7 +388,7 @@ fn parent(path: &Path) -> &Path {
 fn persist_under_lock(path: &Path, bytes: &[u8]) -> Result<(), Error> {
   let directory = parent(path);
   let temporary = TemporaryFile(directory.join(format!(".vpns-{}.tmp", uuid::Uuid::new_v4())));
-  let mut file = private_options()
+  let mut file = private_fs::options()
     .create_new(true)
     .write(true)
     .open(&temporary.0)
@@ -398,10 +399,7 @@ fn persist_under_lock(path: &Path, bytes: &[u8]) -> Result<(), Error> {
   drop(file);
   require_private_file_or_absent(path)?;
   fs::rename(&temporary.0, path).map_err(|_| Error::WriteFailed)?;
-  #[cfg(unix)]
-  File::open(directory)
-    .and_then(|file| file.sync_all())
-    .map_err(|_| Error::WriteFailed)?;
+  private_fs::sync_directory(directory).map_err(|_| Error::WriteFailed)?;
   Ok(())
 }
 
@@ -421,7 +419,7 @@ fn prepare_directory(directory: &Path) -> Result<(), Error> {
     Err(_) => return Err(Error::WriteFailed),
   }
   let metadata = fs::symlink_metadata(directory).map_err(|_| Error::WriteFailed)?;
-  if !metadata.is_dir() || !safe_directory_permissions(&metadata) {
+  if !private_fs::is_directory(&metadata) {
     return Err(Error::UnsafeDirectory);
   }
   Ok(())
@@ -432,7 +430,7 @@ fn lock_directory(directory: &Path) -> Result<File, Error> {
   // removal until the atomic commit finishes.
   let path = directory.join("vpns.lock");
   require_private_file_or_absent(&path)?;
-  let file = private_options()
+  let file = private_fs::options()
     .create(true)
     .read(true)
     .write(true)
@@ -441,25 +439,6 @@ fn lock_directory(directory: &Path) -> Result<File, Error> {
   require_private_file(&file.metadata().map_err(|_| Error::WriteFailed)?)?;
   file.lock().map_err(|_| Error::WriteFailed)?;
   Ok(file)
-}
-
-fn private_options() -> OpenOptions {
-  let mut options = OpenOptions::new();
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    options.mode(0o600).custom_flags(i32::from_ne_bytes(
-      (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-        .bits()
-        .to_ne_bytes(),
-    ));
-  }
-  #[cfg(windows)]
-  {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-  }
-  options
 }
 
 fn require_private_file_or_absent(path: &Path) -> Result<(), Error> {
@@ -471,42 +450,18 @@ fn require_private_file_or_absent(path: &Path) -> Result<(), Error> {
 }
 
 fn require_private_file(metadata: &Metadata) -> Result<(), Error> {
-  if !metadata.is_file() || !owned_and_private(metadata) {
+  if !private_fs::is_private_file(metadata) {
     return Err(Error::UnsafeFile);
   }
+  // Replacing a hard-linked legacy file would leave a second plaintext copy.
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt as _;
+    if metadata.nlink() != 1 {
+      return Err(Error::UnsafeFile);
+    }
+  }
   Ok(())
-}
-
-fn owned_and_private(metadata: &Metadata) -> bool {
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::MetadataExt as _;
-    #[allow(
-      clippy::useless_conversion,
-      reason = "mode_t is u16 on macOS and u32 on Linux; MetadataExt::mode is always u32"
-    )]
-    let public_permissions = u32::from((rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO).bits());
-    metadata.mode() & public_permissions == 0
-      && metadata.uid() == rustix::process::getuid().as_raw()
-  }
-  #[cfg(not(unix))]
-  {
-    let _ = metadata;
-    true
-  }
-}
-
-fn safe_directory_permissions(metadata: &Metadata) -> bool {
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::MetadataExt as _;
-    metadata.mode() & 0o022 == 0 && metadata.uid() == rustix::process::getuid().as_raw()
-  }
-  #[cfg(not(unix))]
-  {
-    let _ = metadata;
-    true
-  }
 }
 
 struct TemporaryFile(PathBuf);
@@ -551,7 +506,9 @@ pub enum Error {
   HomeUnavailable,
   #[error("Could not read saved VPN profiles. The file is unchanged.")]
   Unreadable,
-  #[error("VPN settings must be a regular file owned by the current user and private (mode 0600).")]
+  #[error(
+    "VPN settings must be a private regular file owned by the current user (mode 0600, no links)."
+  )]
   UnsafeFile,
   #[error(
     "The VPN settings directory must be owned by the current user, not writable by other users, and not a symlink."
@@ -817,7 +774,7 @@ mod tests {
     let fixture = Fixture::new();
     let selected = profile("selected");
     fixture.write_document(vec![selected.clone(), profile("other")]);
-    let lock = private_options()
+    let lock = private_fs::options()
       .create(true)
       .read(true)
       .write(true)
@@ -1138,6 +1095,22 @@ mod tests {
   }
 
   #[test]
+  fn refuses_to_migrate_a_catalog_with_another_plaintext_link() {
+    let fixture = Fixture::new();
+    fixture.write_document(vec![profile("work")]);
+    let original = fs::read(fixture.path()).unwrap();
+    let link = fixture.0.join("another-link");
+    fs::hard_link(fixture.path(), &link).unwrap();
+    assert!(matches!(load(&fixture.path()), Err(Error::UnsafeFile)));
+    assert!(matches!(
+      create(&fixture.path(), &profile("other")),
+      Err(Error::UnsafeFile)
+    ));
+    assert_eq!(fs::read(fixture.path()).unwrap(), original);
+    assert_eq!(fs::read(link).unwrap(), original);
+  }
+
+  #[test]
   fn migrates_legacy_catalog_on_read_and_preserves_existing_settings() {
     let fixture = Fixture::new();
     let legacy = serde_json::json!({
@@ -1270,7 +1243,7 @@ mod tests {
   fn rereads_after_acquiring_the_desktop_lock_so_waiting_creates_preserve_edits() {
     let fixture = Fixture::new();
     fixture.write_document(vec![profile("existing")]);
-    let lock = private_options()
+    let lock = private_fs::options()
       .create(true)
       .read(true)
       .write(true)

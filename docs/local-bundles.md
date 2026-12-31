@@ -147,6 +147,12 @@ and `--workspace` to select a checkout. To install on this computer, run
 select a Linux x64 or ARM64 SSH host and choose **Build from checkout**.
 The app builds from the checkout used to compile it, then uploads to the host.
 
+For VPN support in a cross-built local bundle, set `CTL_BUNDLE_VPND` to
+the absolute path of a trusted Linux `vpnd` built for the remote CPU. Both
+build paths check the worker architecture before compiling the broker.
+Without this setting, supply the matching [worker on the VPN host](vpn.md#worker-deployment).
+Published bundles already include the worker.
+
 Install Zig, `cargo-zigbuild`, rustup, Make, and Perl with `FindBin` and
 `IPC::Cmd` for a host build. The script installs the Linux Rust target on first
 use. Packaging reads the source and protocol metadata linked into each static

@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { componentMapFixture } from "../ci/agent-bundle.fixtures.mts";
 import { agentComponents } from "../shared/agent-bundle.mts";
 import { readElfComponent } from "../shared/elf-component.mts";
-import { localManifest, packageLocalBundle, publishLocalBundle, runOwnedProcess, targetTriple, watchBuildLease } from "./build-agent-bundle.mts";
+import { linuxWorkerMount, localManifest, packageLocalBundle, publishLocalBundle, runOwnedProcess, targetTriple, watchBuildLease } from "./build-agent-bundle.mts";
 
 async function directory(context: TestContext): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), "ctl-local-bundle-"));
@@ -54,6 +54,19 @@ function elfFixture() {
   header.writeBigUInt64LE(BigInt(record.length), 96);
   return { header, record, target, component } as const;
 }
+
+test("Linux bundle builds accept a matching vpnd and expose only that file to the compiler", async (context) => {
+  const { header, target } = elfFixture();
+  const path = join(await directory(context), "vpn worker");
+  header.writeUInt32LE(3, 64); // A dynamic interpreter is allowed for the worker.
+  await writeFile(path, header);
+  assert.deepEqual(await linuxWorkerMount(undefined, target), []);
+  assert.deepEqual(await linuxWorkerMount(path, target), [
+    "--volume", `${path}:/vpnd:ro`, "--env", "CTL_BUNDLE_VPND=/vpnd",
+  ]);
+  await assert.rejects(linuxWorkerMount("vpnd", target), /absolute path/);
+  await assert.rejects(linuxWorkerMount(path, targetTriple), /expected a Linux ELF/);
+});
 
 test("ELF packaging reads the linked component and independently checks executable identity and architecture", () => {
   const { header, record, target, component } = elfFixture();

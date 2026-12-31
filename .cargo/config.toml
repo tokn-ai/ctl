@@ -1,0 +1,5 @@
+[env]
+# Rust's self-contained musl linker does not supply GCC's out-of-line
+# __aarch64_ldadd4_sync helper used by vendored libdbus. Emit baseline
+# Arm64 atomics inline for this target, including local and CI bundles.
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"

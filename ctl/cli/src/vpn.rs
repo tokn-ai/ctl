@@ -298,7 +298,6 @@ async fn remove(profile: Option<String>, json: bool) -> Result<(), Error> {
   else {
     return Ok(());
   };
-  #[cfg(unix)]
   profiles::require_stopped(&connection, &ctl_ipc::vpn::list().await?)?;
   let removed = worker(move || {
     profiles::remove(&profiles::path()?, &connection)?;
@@ -392,7 +391,7 @@ async fn list(json: bool, client: &RuntimeClient) -> Result<(), Error> {
     }
   };
   // Keep either source visible when the other cannot be observed. This query
-  // never starts ctld or acquires an interest in a shared container.
+  // never starts ctld or launches a VPN worker.
   let runtime = match client.list().await {
     Ok(runtime) => runtime,
     #[cfg(windows)]

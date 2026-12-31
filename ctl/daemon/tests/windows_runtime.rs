@@ -154,7 +154,7 @@ async fn detached_owner_serves_passive_vpn_status_and_releases_its_pipe() {
       .unwrap();
     assert!(inventory.supports_multiple);
     assert_eq!(inventory.connections, [] as [ctl_ipc::VpnStatus; 0]);
-    assert!(inventory.discovery_warnings.is_empty());
+    assert_eq!(inventory.discovery_warnings, [] as [String; 0]);
     let mut stream = owner.connect().await;
     // Repeated passive requests need neither a running worker nor a PATH lookup.
     for _ in 0..2 {
@@ -170,7 +170,7 @@ async fn detached_owner_serves_passive_vpn_status_and_releases_its_pipe() {
       };
       assert!(!status.running);
       assert_eq!(snapshot.connections, [] as [ctl_ipc::VpnStatus; 0]);
-      assert!(snapshot.discovery_warnings.is_empty());
+      assert_eq!(snapshot.discovery_warnings, [] as [String; 0]);
     }
     drop(stream);
     owner.stop().await;

@@ -15,13 +15,18 @@ export function isLinuxBundleTarget(value: string): value is LinuxBundleTarget {
 const marker = Buffer.from("\0tokn-ctl-component\0\x01", "ascii");
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-function staticElfData(bytes: Buffer, target: LinuxBundleTarget): Buffer[] {
+/** The bundled VPN worker can be dynamically linked, but must match the Linux host architecture. */
+export function requireLinuxExecutable(bytes: Buffer, target: LinuxBundleTarget): void {
   if (bytes.length < 64 || bytes.readUInt32BE(0) !== 0x7f454c46 ||
     bytes[4] !== 2 || bytes[5] !== 1 || bytes[6] !== 1 ||
     (bytes[7] !== 0 && bytes[7] !== 3) ||
     ![2, 3].includes(bytes.readUInt16LE(16)) || bytes.readUInt16LE(18) !== machines[target]) {
     throw new Error(`expected a Linux ELF executable for ${target}`);
   }
+}
+
+function staticElfData(bytes: Buffer, target: LinuxBundleTarget): Buffer[] {
+  requireLinuxExecutable(bytes, target);
   const header_offset = bytes.readBigUInt64LE(32);
   const header_size = bytes.readUInt16LE(54);
   const header_count = bytes.readUInt16LE(56);

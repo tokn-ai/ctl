@@ -169,7 +169,7 @@ fn reject_method(method: Option<&str>) -> Result<(), Error> {
   }
 }
 
-fn host_index(catalog: &HostCatalogDocument, selector: &str) -> Result<usize, Error> {
+pub(super) fn host_index(catalog: &HostCatalogDocument, selector: &str) -> Result<usize, Error> {
   if cfg!(windows) && matches!(selector, "local" | "local-wsl") {
     return Err(Error::Usage(format!(
       "{selector} is a built-in local host and has no SSH settings."
@@ -200,7 +200,7 @@ fn host_index(catalog: &HostCatalogDocument, selector: &str) -> Result<usize, Er
   Ok(index)
 }
 
-fn method_index(host: &WorkspaceHost, selector: Option<&str>) -> Result<usize, Error> {
+pub(super) fn method_index(host: &WorkspaceHost, selector: Option<&str>) -> Result<usize, Error> {
   let selector = selector
     .or(host.preferred_method_id.as_deref())
     .unwrap_or_default();

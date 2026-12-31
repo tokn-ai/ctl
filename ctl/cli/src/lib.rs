@@ -5,6 +5,7 @@ mod components;
 mod connection;
 mod history;
 mod host;
+mod mesh;
 mod passwords;
 mod port;
 mod remote;
@@ -15,7 +16,8 @@ mod vpn;
 mod who;
 
 #[doc(hidden)]
-pub use component_info::CONTRACTS as COMPONENT_CONTRACTS;
+pub const COMPONENT_CONTRACTS: [ctl_core::component::ProtocolContract; 14] =
+  ctl_core::component::ProtocolContract::join(&[&component_info::CONTRACTS, &[mesh::CONTRACT]]);
 
 use clap::{Parser, Subcommand};
 use ctl_client::cli::{RemotePlatform, component_info, openssh, ssh_broker, table, target};
@@ -115,6 +117,11 @@ enum Command {
     #[command(subcommand)]
     command: host::Command,
   },
+  /// Experiment with machine directories, local SSH routes and public-key enrollment.
+  Mesh {
+    #[command(subcommand)]
+    command: mesh::Command,
+  },
   /// Inspect and remove locally saved SSH passwords and key passphrases.
   Passwords {
     /// Print metadata or action results as JSON.
@@ -209,7 +216,8 @@ pub fn run() {
   }
   let mut arguments = Arguments::parse();
   if matches!(arguments.command, Command::ComponentInfo) {
-    if let Err(error) = component_info::print_with_build_date(env!("CTL_BUILT_AT")) {
+    if let Err(error) = component_info::print_contracts(&COMPONENT_CONTRACTS, env!("CTL_BUILT_AT"))
+    {
       eprintln!("ctl: {error}");
       std::process::exit(1);
     }

@@ -1191,7 +1191,7 @@ impl Terminal {
     self.snapshot_for_delivery(&lock(&self.state), None, None)
   }
 
-  #[cfg(all(test, unix))]
+  #[cfg(test)]
   pub fn write_input(&self, attachment_id: &str, data: &[u8]) -> Result<(), SessionControlError> {
     self.write_input_for_lease(attachment_id, None, data, false)
   }

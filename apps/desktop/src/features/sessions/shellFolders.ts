@@ -1,7 +1,7 @@
 import { displayWorkingDirectory } from "../../lib/shellState";
 import { searchTerms } from "../../lib/searchTerms";
 import type { ConnectionTarget, SessionSummary, ShellStateSummary } from "../../lib/types";
-import { sameTarget, sessionKey, targetKey } from "../targets/targets";
+import { isWindowsClient, sameTarget, sessionKey, targetKey } from "../targets/targets";
 import type { Locale } from "../i18n/messages";
 import { sessionHasEnded } from "./sessionObservation";
 
@@ -23,6 +23,12 @@ interface ShellFolder {
 
 export function directoryDraftKey(target: ConnectionTarget) {
   return JSON.stringify([targetKey(target), target.kind === "ssh" ? target.remote_info?.remote_id : null]);
+}
+
+/** On Windows, only the WSL profile reports Linux folders on the mixed Local host.
+ * The separate Local WSL host already launches every shell inside the distribution. */
+export function isLocalWslFolder(target: ConnectionTarget, cwd: string) {
+  return target.kind === "local" && isWindowsClient() && cwd.startsWith("/") && !cwd.startsWith("//");
 }
 
 export function sameShellHost(left: ConnectionTarget, right: ConnectionTarget) {

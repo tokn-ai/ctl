@@ -58,7 +58,7 @@ import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
 import type { SessionListHandle } from "../components/sessions/SessionListFrame";
 import type { MenuAction } from "../components/ui/ActionMenu";
-import { directoryDraftKey, sessionFolder, shellFolders } from "../features/sessions/shellFolders";
+import { directoryDraftKey, isLocalWslFolder, sessionFolder, shellFolders } from "../features/sessions/shellFolders";
 import { useSidebarOrder } from "../features/sessions/sidebarOrder";
 import { StatusBar } from "../components/status/StatusBar";
 import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
@@ -1787,6 +1787,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
         if (new_tab_source && activeTab && activeTabKeyRef.current === new_tab_source.session_key) {
           void create(activeTab.target, {
             cwd: new_tab_source.cwd, display: new_tab_source.display, after_tab_key: new_tab_source.session_key,
+            shell: isLocalWslFolder(activeTab.target, new_tab_source.cwd) ? "wsl" : undefined,
           }).catch(
             (failure) => notifyFailure(message("shell.create_failed"), message("command.category_sessions"), failure),
           );

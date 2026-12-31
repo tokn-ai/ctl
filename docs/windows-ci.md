@@ -289,7 +289,21 @@ pane through `wsl.exe --cd`. Explicit Linux commands use `--exec` and
 retain their argument boundaries. Listing the built-in hosts does not
 start a distribution or modify the saved SSH catalog.
 
-On a Windows machine with a default WSL distribution, run
+Both launch paths use a small `/bin/sh` launcher that starts a background
+observer and then uses `exec` for the login shell or the requested program.
+The observer holds the root process's `/proc/<pid>` directory and reads its
+`cwd` link with `readlink`. It sends the Linux home and physical path through
+a per-pane temporary file mapped by `wslpath`. Windows deletes the file
+when the last handle closes. The daemon's existing process monitor publishes
+the path as `cwd_source: process` even while detached. The observer uses no
+terminal input or output. If the Windows temp directory is inaccessible
+from the distribution, the shell still runs without live directory reports.
+
+On Windows with a configured default WSL shell that accepts `cd`, run
+`cargo test -p ctmuxd --lib wsl_conpty -- --ignored` to check live directory
+changes, split inheritance and isolation between Windows and WSL panes.
+
+For the CLI smoke test, run
 `pwsh -File scripts/ci/windows-ctmux.ps1 -IncludeWsl` after building
 `ctl`, `ctmux` and `ctmuxd`. The fixture checks that sessions with
 the same name can coexist on the two hosts and that a split stays in
@@ -341,9 +355,9 @@ on Linux/macOS; its shell/FIFO-specific fixtures are not passed off as Windows
 coverage. Manual Windows Terminal keyboard/rendering checks and cross-account
 ACL tests remain useful follow-up validation.
 
-Windows has no native process inspection or Bash/Zsh FIFO reporter in this
-slice, so unavailable shell metadata stays unknown. Terminal output and
-terminal-derived state continue to work.
+Native Windows shells still lack process inspection and Bash/Zsh FIFO
+reporting. WSL directory observations leave prompt phase, command text and
+foreground process identity unknown.
 
 ## Windows SSH client routing
 

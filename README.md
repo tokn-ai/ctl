@@ -995,6 +995,12 @@ panes and commands run in the default WSL distribution. The Windows daemon
 owns these sessions. A blank directory on Local WSL starts in the Linux home
 directory. Use `--cwd` to supply a Linux path.
 
+For both choices, `ctmuxd` tracks the Linux shell's physical working
+directory as you change folders, including while detached. **New Tab in
+Current Folder** and a default split open in that folder in WSL. The desktop
+may show `~` for your Linux home. Copying the folder uses its full Linux path.
+This works without shell startup edits or a Linux ctl installation.
+
 ```powershell
 ctl -H local-wsl shell
 ctl -H local-wsl ctmux new -d --name tools --cwd /tmp

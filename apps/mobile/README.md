@@ -54,6 +54,13 @@ It does not read desktop profiles, load an SSH agent, or install remote tools.
 
 ## Build
 
+The [CI workflow](../../.github/workflows/ci.yml) runs **Android APK** on
+pull requests, pushes to `main` and manual runs. Download
+`ctl-mobile-debug.apk` from the run's **Artifacts** section within seven
+days. The APK includes ARM64 and x86-64 and uses the runner's debug signing
+key. A build from a different runner may require uninstalling the previous
+debug app first, which removes its saved connections.
+
 Use the workspace Rust toolchain (see [rust-toolchain.toml](../../rust-toolchain.toml)),
 Bun and Flutter with Dart 3.14. The Android build was exercised with Flutter
 3.50.4, JDK 17, the Android SDK and NDK 29.0.14206865. Gradle and Xcode invoke
@@ -63,8 +70,8 @@ selected architectures. Run the following from the repository root.
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
 cd apps/mobile
-flutter pub get
-flutter build apk --debug --target-platform android-arm64,android-x64
+flutter pub get --enforce-lockfile
+flutter build apk --debug --no-pub --target-platform android-arm64,android-x64
 flutter run
 ```
 

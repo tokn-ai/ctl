@@ -6,7 +6,7 @@ use unicode_width::UnicodeWidthChar;
 
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_HISTORY: usize = 100;
-const COMMAND_NAMES: &[&str] = &[
+pub(crate) const COMMAND_NAMES: &[&str] = &[
   "split-window",
   "swap-pane",
   "break-pane",
@@ -80,6 +80,10 @@ impl Prompt {
 
   pub fn is_active(&self) -> bool {
     self.active
+  }
+
+  pub fn text(&self) -> &str {
+    &self.text
   }
 
   pub fn key(&mut self, key: KeyEvent) -> Event {

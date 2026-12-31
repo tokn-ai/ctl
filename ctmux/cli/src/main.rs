@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[command(
   name = "ctmux",
   version = ctl_core::version_with_build_date!(),
-  about = "Persistent terminal sessions with a tmux-style interface"
+  about = "Persistent terminal sessions and multi-host workspaces"
 )]
 struct Arguments {
   /// Print build and supported protocol metadata without connecting to a daemon.
@@ -41,14 +41,45 @@ async fn main() {
   }
 }
 
+async fn workspace(socket: Option<PathBuf>, prefix: &str) -> ctmux_tui::Result<()> {
+  ctmux_tui::ensure_terminal()?;
+  if socket.is_none() {
+    // Installed bundles keep the saved-host catalog and SSH policy in ctl.
+    // Delegate this invocation once, never individual keystrokes or requests.
+    let companion =
+      std::env::current_exe()?.with_file_name(format!("ctl{}", std::env::consts::EXE_SUFFIX));
+    if companion.is_file() {
+      let mut command = std::process::Command::new(companion);
+      command.args(["workspace", "--prefix", prefix]);
+      #[cfg(unix)]
+      {
+        use std::os::unix::process::CommandExt;
+        return Err(command.exec().into());
+      }
+      #[cfg(not(unix))]
+      std::process::exit(command.status()?.code().unwrap_or(1));
+    }
+  }
+  let connector = LocalConnector::new(socket.unwrap_or_else(ctmux_ipc::socket_path));
+  ctmux_cli::run_workspace(&connector, prefix, Vec::new()).await?;
+  Ok(())
+}
+
+fn print_component_info() -> ctmux_tui::Result<()> {
+  let info = ctl_core::embedded_component_info!("ctmux", &ctmux_ipc::COMPONENT_CONTRACTS);
+  println!(
+    "{}",
+    serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))?
+  );
+  Ok(())
+}
+
 async fn run(arguments: Arguments) -> ctmux_tui::Result<()> {
   if arguments.component_info {
-    let info = ctl_core::embedded_component_info!("ctmux", &ctmux_ipc::COMPONENT_CONTRACTS);
-    println!(
-      "{}",
-      serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))?
-    );
-    return Ok(());
+    return print_component_info();
+  }
+  if matches!(arguments.command, Some(Command::Workspace)) {
+    return workspace(arguments.socket, &arguments.prefix).await;
   }
   let socket = arguments.socket.unwrap_or_else(ctmux_ipc::socket_path);
   let connector = LocalConnector::new(socket.clone());
@@ -145,6 +176,19 @@ async fn run(arguments: Arguments) -> ctmux_tui::Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn workspace_preserves_endpoint_and_prefix_and_excludes_other_launch_modes() {
+    for option in ["workspace", "--workspace"] {
+      let args =
+        Arguments::try_parse_from(["ctmux", option, "-S", "custom", "--prefix", "Alt+a"]).unwrap();
+      assert!(matches!(args.command, Some(Command::Workspace)));
+      assert_eq!(args.socket, Some(PathBuf::from("custom")));
+      assert_eq!(args.prefix, "Alt+a");
+      assert!(Arguments::try_parse_from(["ctmux", option, "--resume"]).is_err());
+      assert!(Arguments::try_parse_from(["ctmux", option, "new"]).is_err());
+    }
+  }
 
   #[test]
   fn tmux_new_forms_and_legacy_name_flags_parse() {

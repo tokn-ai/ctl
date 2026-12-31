@@ -146,6 +146,12 @@ and exit status remain independent of the password channel.
 
 ## Sessions and panes
 
+Run `ctl workspace` or `ctl ctmux workspace` for the
+[multi-host terminal overview](../../apps/tui/README.md#workspace).
+Choose a saved host with **Tab** and **Enter** to connect using its preferred
+route. Use **/** to search, **+** to create a session and **Ctrl+B d** to
+return to the overview. `ctl -H build workspace` opens only the selected host.
+
 Use `ctl session` to manage a group of terminals and `ctl pane` to work
 with an individual terminal. Both use the same target as `ctl ctmux`.
 For example, prefix each command with `ctl -H build` in place of `ctl`

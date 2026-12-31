@@ -12,6 +12,8 @@ mod support;
 use support::{Result, Screen, TestDaemon, TestProxy, Tui};
 
 mod history;
+mod service;
+mod workspace;
 
 const CHILD_TEST: &str = "commands::tui_tests::terminal_fixture";
 const RESUME_CHILD_TEST: &str = "commands::tui_tests::resume_terminal_fixture";
@@ -487,7 +489,7 @@ async fn terminal_ownership_disables_broker_prompts_through_repeated_reconnects(
     tui.send(b"\x02?")?;
     tui
       .wait_screen("prefix help while disconnected", |screen| {
-        screen.contains("Commands after") && screen.contains("any key closes help")
+        screen.contains("Commands after Ctrl+b") && footer(screen).contains("Esc Back")
       })
       .await?;
     tui.send(b"\x1b")?;

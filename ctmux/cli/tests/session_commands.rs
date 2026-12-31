@@ -423,6 +423,8 @@ async fn tmux_create_attach_existing_and_noninteractive_safety() {
   for args in [
     &[][..],
     &["--resume"][..],
+    &["workspace"][..],
+    &["--workspace"][..],
     &["new", "-s", "unwanted"][..],
     &["attach", "-t", "work"][..],
   ] {

@@ -659,3 +659,96 @@ async fn local_prompt_editing_and_cancellation_remain_responsive_during_reconnec
   daemon.shutdown().await?;
   Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shortcuts_keep_search_scrolling_and_copy_mode_local_to_the_client() -> Result<()> {
+  let mut daemon = TestDaemon::start().await?;
+  let session = daemon
+    .create_echo_session("shortcuts", "first", canvas())
+    .await?;
+  let mut tui = Tui::start(&daemon, &session, 80, 24).await?;
+  tui
+    .wait_screen("shell ready", |s| s.contains("first:ready"))
+    .await?;
+
+  tui.send(b"\x02?")?;
+  let guide = tui
+    .wait_screen("full shortcut guide", |s| {
+      s.contains("Commands after Ctrl+b")
+        && s.contains("Resize by five cells")
+        && s.contains("Leave session list")
+        && footer(s).contains("/ Search")
+    })
+    .await?;
+  assert!(!guide.cursor_visible && !guide.contains("first:ready"));
+  assert_ne!(guide.pen_at(3, 2), guide.pen_at(3, 10));
+
+  // Ordinary typing and bracketed paste outside search must stay local.
+  tui.send(b"x%\x1b[200~hidden-input\n\x1b[201~\t")?;
+  tui
+    .wait_screen("copy mode tab", |s| s.contains("Open with Ctrl+b ["))
+    .await?;
+  tui.resize(38, 9)?;
+  tui
+    .wait_screen("compact layout", |s| {
+      s.columns == 38 && s.contains("Move through history") && footer(s).contains("Esc Back")
+    })
+    .await?;
+  tui.send(b"\x1b[F")?;
+  tui
+    .wait_screen("last shortcut visible", |s| s.contains("Stop resizing"))
+    .await?;
+  tui.send(b"/\x1b[200~split-window\n\x1b[201~")?;
+  tui
+    .wait_screen("search finds a command from another tab", |s| {
+      s.cursor_visible
+        && s.contains("Type after Ctrl+b :")
+        && s.contains("split-window")
+        && footer(s).contains("split-window")
+    })
+    .await?;
+  tui.send(b"\r")?;
+  tui
+    .wait_screen("Enter keeps results without executing", |s| {
+      !s.cursor_visible && s.contains("split-window") && s.contains("Esc Clear")
+    })
+    .await?;
+  assert_eq!(view(&daemon, &session).await?.panes.len(), 1);
+  tui.send(b"\x1b")?;
+  tui
+    .wait_screen("return to scrolled page", |s| s.contains("Stop resizing"))
+    .await?;
+  tui.resize(80, 24)?;
+  tui
+    .wait_screen("page reflows on resize", |s| {
+      s.contains("Move through history") && s.contains("Stop resizing")
+    })
+    .await?;
+  tui.send(b"q")?;
+  tui
+    .wait_screen("same shell", |s| s.contains("first:ready"))
+    .await?;
+  tui.send(b"visible\r")?;
+  tui
+    .wait_screen("only shell input reaches the pane", |s| {
+      s.contains("first:visible")
+    })
+    .await?;
+  tui.send(b"\x02[\x02?")?;
+  tui
+    .wait_screen("guide opens on current mode", |s| {
+      s.contains("Open with Ctrl+b [")
+    })
+    .await?;
+  tui.send(b"\x1b")?;
+  tui
+    .wait_screen("return to frozen history", |s| footer(s).contains("COPY"))
+    .await?;
+  tui.send(b"q")?;
+  tui
+    .wait_screen("live again", |s| !footer(s).contains("COPY"))
+    .await?;
+  detach(&mut tui).await?;
+  drop(tui);
+  daemon.shutdown().await
+}

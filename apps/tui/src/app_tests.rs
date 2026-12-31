@@ -2346,7 +2346,7 @@ async fn modified_prefix_bindings_do_not_detach_or_change_pane_focus() -> Result
   press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await?;
   prefix(&mut app).await?;
   press(&mut app, KeyCode::Char('?'), KeyModifiers::SHIFT).await?;
-  assert!(matches!(app.overlay, Overlay::Help));
+  assert!(matches!(app.overlay, Overlay::Help(_)));
   press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await?;
   app.detach().await;
   Ok(())

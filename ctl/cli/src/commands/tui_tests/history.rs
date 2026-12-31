@@ -1,17 +1,13 @@
 use super::{
-  Arguments, ClientMessage, CommandBuilder, JoinSet, Result, ServerMessage, TestDaemon, TestProxy,
-  Tui, UnixListener, footer,
+  Arguments, CommandBuilder, Result, TestDaemon, TestProxy, Tui, footer,
+  service::{Broker, HOST},
 };
 use clap::Parser as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt as _;
-use tokio::net::UnixStream;
 
 const CHILD_TEST: &str = "commands::tui_tests::history::shell_fixture";
-const HOST: &str = "fixture-remote-history";
 const SESSION: &str = "history-restart";
 const MARKER: &str = "styled-scrollback";
 const LIVE_MARKER: &str = "styled-live-scrollback";
@@ -85,7 +81,7 @@ async fn remote_shell_restart_restores_color_without_redownloading_matching_hist
     "locally saved scrollback should keep foreground and background colors"
   );
 
-  drop(broker);
+  broker.shutdown().await;
   drop(proxy);
   daemon.shutdown().await?;
   Ok(())
@@ -231,96 +227,4 @@ impl Drop for Profile {
   fn drop(&mut self) {
     let _ = std::fs::remove_dir_all(&self.0);
   }
-}
-
-struct Broker(tokio::task::JoinHandle<()>);
-
-impl Broker {
-  fn start(socket: &Path, upstream: PathBuf, remote_id: String) -> Result<Self> {
-    let listener = UnixListener::bind(socket)?;
-    let identity = Arc::new(ctl_proto::RemoteIdentity {
-      remote_id,
-      agent_version: "fixture".into(),
-      build: None,
-      ctmux_restart_supported: false,
-      bundle: None,
-      protocols: ctl_proto::agent_protocols(),
-    });
-    Ok(Self(tokio::spawn(async move {
-      let mut clients = JoinSet::new();
-      loop {
-        tokio::select! {
-          accepted = listener.accept() => {
-            let (stream, _) = accepted.expect("accept fixture broker connection");
-            let identity = Arc::clone(&identity);
-            let upstream = upstream.clone();
-            clients.spawn(async move { serve(stream, &upstream, &identity).await });
-          }
-          joined = clients.join_next(), if !clients.is_empty() => {
-            joined.expect("fixture request exists").expect("fixture request panicked")
-              .expect("fixture broker request failed");
-          }
-        }
-      }
-    })))
-  }
-}
-
-impl Drop for Broker {
-  fn drop(&mut self) {
-    self.0.abort();
-  }
-}
-
-async fn serve(
-  mut stream: UnixStream,
-  upstream: &Path,
-  identity: &ctl_proto::RemoteIdentity,
-) -> Result<()> {
-  assert!(matches!(
-    ctl_ipc::read_frame::<_, ClientMessage>(&mut stream).await?,
-    Some(ClientMessage::Handshake { .. })
-  ));
-  ctl_ipc::write_frame(
-    &mut stream,
-    &ServerMessage::HandshakeAccepted {
-      protocol_version: ctl_ipc::PROTOCOL_VERSION,
-    },
-  )
-  .await?;
-  while let Some(request) = ctl_ipc::read_frame::<_, ClientMessage>(&mut stream).await? {
-    let reply = match request {
-      ClientMessage::MasterStatus { target }
-      | ClientMessage::EnsureMaster { target }
-      | ClientMessage::EnsureMasterQuiet { target } => {
-        assert_eq!(target.destination, HOST);
-        ServerMessage::MasterReady {
-          control_path: "/fixture/remote-history-master".into(),
-        }
-      }
-      ClientMessage::WatchRecovery { target } => {
-        assert_eq!(target.destination, HOST);
-        ServerMessage::RecoveryRegistered
-      }
-      ClientMessage::OpenService {
-        target, service, ..
-      } => {
-        assert_eq!(target.destination, HOST);
-        assert_eq!(service, ctl_proto::transport::Service::Ctmux);
-        ctl_ipc::write_frame(&mut stream, &ServerMessage::ServiceOpened).await?;
-        stream.write_all(ctl_proto::IDENTITY_PREFACE).await?;
-        {
-          let (mut reader, mut writer) = stream.split();
-          ctl_proto::accept_identity_contract_with_client(&mut reader, &mut writer).await?;
-          ctl_proto::write_identity(&mut writer, identity).await?;
-        }
-        let mut service = UnixStream::connect(upstream).await?;
-        tokio::io::copy_bidirectional(&mut stream, &mut service).await?;
-        return Ok(());
-      }
-      _ => return Err("unexpected mock broker request".into()),
-    };
-    ctl_ipc::write_frame(&mut stream, &reply).await?;
-  }
-  Ok(())
 }

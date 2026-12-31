@@ -82,9 +82,13 @@ pub trait Connector {
   fn status_prefix(&self) -> &'static str;
 }
 
-struct TuiTransport<'a, C>(&'a C);
+struct TuiTransport<T>(T);
 
-impl<C: Connector + Sync> ctmux_tui::Transport for TuiTransport<'_, C> {
+impl<T> ctmux_tui::Transport for TuiTransport<T>
+where
+  T: std::ops::Deref + Sync,
+  T::Target: Connector + Sync,
+{
   fn connect(&self) -> ctmux_tui::ConnectFuture<'_> {
     Box::pin(async move {
       let stream = self.0.connect().await?;
@@ -122,15 +126,19 @@ impl<C: Connector + Sync> ctmux_tui::Transport for TuiTransport<'_, C> {
     self.0.is_local()
   }
 
+  fn inherits_cwd(&self) -> bool {
+    self.0.is_local() && !self.0.is_wsl()
+  }
+
   fn is_retryable(&self, error: &ctmux_tui::Error) -> bool {
     error
-      .downcast_ref::<C::Error>()
+      .downcast_ref::<<T::Target as Connector>::Error>()
       .is_none_or(|error| self.0.is_retryable(error))
   }
 
   fn is_authentication_required(&self, error: &ctmux_tui::Error) -> bool {
     error
-      .downcast_ref::<C::Error>()
+      .downcast_ref::<<T::Target as Connector>::Error>()
       .is_some_and(|error| self.0.is_authentication_required(error))
   }
 
@@ -141,6 +149,48 @@ impl<C: Connector + Sync> ctmux_tui::Transport for TuiTransport<'_, C> {
   fn set_terminal_ui_active(&self, active: bool) {
     self.0.set_terminal_ui_active(active);
   }
+}
+
+/// Adapt a lazily resolved saved route to the same transport used in focus.
+pub fn workspace_host<'a, C, F, Fut, E>(name: String, resolve: F) -> ctmux_tui::WorkspaceHost<'a>
+where
+  C: Connector + Send + Sync + 'a,
+  E: Error + Send + Sync + 'static,
+  F: Fn() -> Fut + Send + Sync + 'a,
+  Fut: Future<Output = Result<C, E>> + Send + 'a,
+{
+  ctmux_tui::WorkspaceHost::new(name, move || {
+    let job = resolve();
+    async move { Ok(TuiTransport(Box::new(job.await?))) }
+  })
+}
+
+/// Open a workspace with one primary endpoint and optional saved routes.
+///
+/// # Errors
+/// Returns configuration or terminal errors from the shared TUI.
+pub async fn run_workspace<'a, C: Connector + Sync>(
+  connector: &'a C,
+  prefix: &str,
+  saved: Vec<ctmux_tui::WorkspaceHost<'a>>,
+) -> Result<(), CommandError> {
+  let name = if connector.is_wsl() {
+    "WSL"
+  } else if connector.is_local() {
+    "Local"
+  } else {
+    connector.label()
+  };
+  let primary =
+    ctmux_tui::WorkspaceHost::new(
+      name.into(),
+      move || async move { Ok(TuiTransport(connector)) },
+    );
+  let mut hosts = vec![primary];
+  hosts.extend(saved);
+  ctmux_tui::run_workspace(hosts, prefix)
+    .await
+    .map_err(CommandError::Tui)
 }
 
 /// Open the shared terminal UI over the connector, including SSH.
@@ -252,6 +302,7 @@ where
   C: Connector + Sync,
 {
   match command {
+    Command::Workspace => run_workspace(connector, "Ctrl+b", Vec::new()).await,
     Command::Resume => run_tui_with_startup(connector, ctmux_tui::StartupMode::Resume, false).await,
     Command::New {
       name,

@@ -9,7 +9,8 @@ or tab groups.
 The main entry point is `ctmux`; it embeds this TUI as a library.
 
 ```sh
-cargo build -p ctmux-cli -p ctmuxd
+cargo build -p ctmux-cli -p ctl-cli -p ctmuxd
+cargo run -p ctmux-cli -- workspace            # browse local and saved hosts
 cargo run -p ctmux-cli                         # create a session and open the TUI
 cargo run -p ctmux-cli -- --resume             # pick existing work; create if empty
 cargo run -p ctmux-cli -- new -s work
@@ -66,6 +67,72 @@ mutations are not automatically replayed after an uncertain response.
 Migration: standalone `ctmux new` now attaches by default. Scripts that used it
 to create background sessions must add `-d`.
 
+## Workspace
+
+`ctmux workspace` (also `ctmux --workspace`) opens an overview without
+creating a shell. With `ctl` installed beside `ctmux`, it starts
+`ctl workspace` to use your saved hosts and their preferred connection methods.
+You can also run `ctl ctmux workspace`. A standalone `ctmux` installation or
+an explicit `ctmux -S PATH workspace` browses just the local endpoint.
+`ctl -H build workspace` limits the overview to the selected host.
+
+The local endpoint opens first. Saved hosts and the Windows WSL endpoint
+wait for you to connect. A connection error stays on that host's row.
+Select it and press **Enter** to retry. Selecting another host keeps the
+previous host's session list live.
+
+| In the overview | Action |
+| --- | --- |
+| ↑ / ↓, Page Up / Page Down, Home / End | Move through hosts and sessions |
+| Tab / Shift+Tab | Jump between host headings |
+| ! | Jump to the next session with an approval request, question or error, including in a folded host |
+| Enter | Connect, fold or expand a host, or open the selected session |
+| / | Filter by host, session, displayed directory or activity. Use arrows and Enter to open a match |
+| + | Name a new shell on the selected host. Leave the name blank for an automatic name |
+| Esc | Cancel search or naming, or leave the overview |
+| r | Refresh details on the selected host |
+| ? | Open the [shortcut guide](#shortcut-guide) |
+| q | Quit the overview and leave sessions running |
+
+The overview groups panes into sessions. **◆** marks a program waiting for
+you, **!** an error, **●** work in progress, **✓** a reported completion and
+**○** an idle or editing prompt. **·** means activity is unknown. Reports
+come from [OSC 7501](../../docs/program-status.md). The overview also shows
+the foreground process name or prompt phase when available. It never asks
+for editable or running command text.
+
+Each open host uses one read-only event stream for session changes and
+program reports. Browsing takes no input or resize leases and adds no
+viewers. Opening a session with an alert focuses the reporting pane when
+visible. Otherwise ctmux remembers the pane you left during this visit.
+A compatible daemon without event subscriptions uses an explicit
+snapshot instead. Directory and process lookups are limited to visible
+sessions. Remote results are cached until you refresh the host or detach
+from the individual session.
+
+In focus, the terminal occupies all but one status line. Type normally.
+**Ctrl+B d** detaches and returns to the workspace. The same prefix works
+for the existing pane and session commands below. Use `--prefix Ctrl+a`
+with `ctmux workspace` or `ctl workspace` to choose another prefix.
+
+## Shortcut guide
+
+Press **?** in the workspace or **Ctrl+B** then **?** in a terminal.
+The guide starts on the current view, including copy mode. It shows your
+configured prefix. The command `list-keys` opens the same guide.
+
+- Use **Tab** and **Shift+Tab**, **←** and **→**, or click a tab to switch
+  between Workspace, Terminal, Copy mode and Commands. Workspace appears
+  when you launched from the overview.
+- Press **/** to search across tabs. Try `split`, `resize` or `undo-close`.
+  A single key is case sensitive, so `r` and `R` show different bindings.
+  **Enter** keeps the results on screen. **Esc** clears the search and
+  restores your previous scroll position.
+- Scroll with **↑** and **↓**, **Page Up** and **Page Down**, or the mouse
+  wheel. **Home** and **End** jump to the ends of the list outside text entry.
+- Press **Esc**, **q** or **?** to close the guide. Input stays in the guide
+  while it is open. Running sessions continue in the background.
+
 ## Keys
 
 The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
@@ -96,8 +163,8 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `I` | Take or release input, decline an incoming request, cancel your request or reclaim input you lent |
 | `R` | Take or release the view's resize lease |
 | `x` | Terminate the active pane; `y` confirms |
-| `d` | Detach and exit; sessions keep running |
-| `?` | Help |
+| `d` | Detach to the workspace or exit a direct launch. Sessions keep running |
+| `?` | Open the [shortcut guide](#shortcut-guide) |
 | `:` | Open the command prompt |
 | Esc | Cancel prefix |
 
@@ -183,7 +250,7 @@ The first command set uses familiar tmux names and aliases:
 | `paste-buffer` / `pasteb` | Paste the local copy buffer into the focused pane |
 | `refresh-client` / `refresh` | Redraw the terminal |
 | `detach-client` / `detach` | Detach this client |
-| `list-keys` / `lsk` | Open help |
+| `list-keys` / `lsk` | Open the shortcut guide |
 | `take-input` / `acquire-input` | Request the focused pane's input or reclaim it from a borrower |
 | `release-input` | Give up input |
 | `allow-input` / `decline-input` | Answer another client's request |

@@ -10,6 +10,7 @@ use crate::{
   pane::{Pane, ReconnectLeases, identity},
   prompt::{self, Command as PromptCommand, Event as PromptEvent, Prompt},
   render::{Frame, Renderer, pane_at, pane_position, viewport_offset},
+  shortcuts::Guide,
   transport::{LocalTransport, Transport},
 };
 use crossterm::event::{
@@ -36,7 +37,7 @@ use tokio::{sync::mpsc, time::Instant};
 
 enum Overlay {
   None,
-  Help,
+  Help(Box<Guide>),
   PaneList,
   Sessions(Option<String>),
   SessionName(Box<sessions::NameEntry>),
@@ -75,6 +76,7 @@ enum MouseCapture {
 
 pub struct App<'a> {
   pub transport: Option<&'a dyn Transport>,
+  pub workspace_host: Option<String>,
   pub selection_settings: crate::SelectionSettings,
   socket: PathBuf,
   archive_directory: Option<PathBuf>,
@@ -118,6 +120,7 @@ impl<'a> App<'a> {
   pub fn new(socket: PathBuf, read_only: bool, prefix: Prefix) -> Self {
     Self {
       transport: None,
+      workspace_host: None,
       selection_settings: crate::SelectionSettings::default(),
       archive_directory: cfg!(test).then(|| socket.with_extension("client-archives")),
       socket,
@@ -240,6 +243,24 @@ impl<'a> App<'a> {
     Ok(())
   }
 
+  pub async fn open_workspace_session(&mut self, id: &str, pane: Option<&str>) -> Result<()> {
+    self.list().await?;
+    if !self.sessions.iter().any(|session| session.session_id == id) {
+      return Err("Session no longer exists".into());
+    }
+    // The protocol also accepts names. A name resembling an expired ID must
+    // never redirect a selection to a different session.
+    let view = self.get_view(id).await?;
+    if view.session_id != id {
+      return Err("Session changed while opening".into());
+    }
+    self.select_view(pane.unwrap_or(id), view).await
+  }
+
+  pub fn workspace_session(&self) -> Option<(&str, &str)> {
+    Some((&self.view.as_ref()?.session_id, &self.focused))
+  }
+
   pub fn open_archive(&mut self, session_id: &str) -> Result<()> {
     self.keys = KeyState::Root;
     self.archive_only = true;
@@ -341,7 +362,7 @@ impl<'a> App<'a> {
     self.create_named(None).await
   }
 
-  async fn create_named(&mut self, name: Option<String>) -> Result<()> {
+  pub(crate) async fn create_named(&mut self, name: Option<String>) -> Result<()> {
     let client = self.session_client("create session").await?;
     let local = LocalTransport(self.socket.clone());
     let session = deadline::request(self.transport.unwrap_or(&local), "create session", async {
@@ -350,7 +371,7 @@ impl<'a> App<'a> {
           .create(CreateSessionRequest {
             name,
             command: Vec::new(),
-            cwd: if self.transport.is_none_or(Transport::is_local) {
+            cwd: if self.transport.is_none_or(Transport::inherits_cwd) {
               std::env::current_dir()
                 .ok()
                 .map(|path| path.to_string_lossy().into_owned())
@@ -409,6 +430,10 @@ impl<'a> App<'a> {
       }
       Err(error) => return Err(error),
     };
+    self.select_view(session, view).await
+  }
+
+  async fn select_view(&mut self, session: &str, view: ViewInfo) -> Result<()> {
     if self
       .view
       .as_ref()
@@ -973,6 +998,15 @@ impl<'a> App<'a> {
 
   async fn event(&mut self, event: Event) -> Result<bool> {
     self.expire_pane_labels();
+    if let Overlay::Help(guide) = &mut self.overlay
+      && !matches!(event, Event::Key(_))
+    {
+      guide.event(&event, self.size);
+      // Keep the running session in sync with host terminal resizes.
+      if !matches!(event, Event::Resize(..)) {
+        return Ok(false);
+      }
+    }
     match event {
       Event::Mouse(mouse) => {
         if self.pane_labels.is_some() {
@@ -1507,7 +1541,7 @@ impl<'a> App<'a> {
           return Ok(false);
         }
         Dispatch::Unknown => {
-          self.notice(format!("{} ? for commands", self.prefix.label));
+          self.notice(format!("{} ? for shortcuts", self.prefix.label));
           return Ok(false);
         }
         Dispatch::Forward => {}
@@ -1743,6 +1777,16 @@ impl<'a> App<'a> {
     Ok(())
   }
 
+  async fn open_shortcuts(&mut self) -> Result<()> {
+    self.release_mouse().await?;
+    self.overlay = Overlay::Help(Box::new(Guide::terminal(
+      &self.prefix.label,
+      self.workspace_host.is_some(),
+      self.active_copy().is_some(),
+    )));
+    Ok(())
+  }
+
   async fn execute(&mut self, action: Action) -> Result<bool> {
     match action {
       Action::CommandPrompt => {
@@ -1811,7 +1855,7 @@ impl<'a> App<'a> {
           .resize_pane(self.focused.clone(), direction, amount, request_id)
           .await?;
       }
-      Action::Help => self.overlay = Overlay::Help,
+      Action::Help => self.open_shortcuts().await?,
       Action::Sessions => self.open_sessions(),
       Action::NextSession => self.next_session(1).await?,
       Action::PreviousSession => self.next_session(-1).await?,
@@ -2127,7 +2171,12 @@ impl<'a> App<'a> {
         KeyCode::Esc => self.overlay = Overlay::Archives(0),
         _ => {}
       },
-      Overlay::Help | Overlay::PaneList => self.overlay = Overlay::None,
+      Overlay::Help(guide) => {
+        if guide.event(&Event::Key(key), self.size) {
+          self.overlay = Overlay::None;
+        }
+      }
+      Overlay::PaneList => self.overlay = Overlay::None,
       Overlay::None => {}
     }
     Ok(false)
@@ -2135,6 +2184,9 @@ impl<'a> App<'a> {
 
   fn frame(&mut self) -> Frame {
     self.expire_pane_labels();
+    if let Overlay::Help(guide) = &self.overlay {
+      return guide.frame(self.size);
+    }
     let mut frame = Frame::new(self.size.0, self.size.1);
     if let Some(mode) = &mut self.archive_copy {
       mode.fit(
@@ -2214,6 +2266,11 @@ impl<'a> App<'a> {
   }
 
   fn draw(&mut self) -> Result<()> {
+    if let Overlay::Help(guide) = &mut self.overlay
+      && !guide.take_dirty()
+    {
+      return Ok(());
+    }
     let frame = self.frame();
     self.renderer.draw(frame)?;
     Ok(())
@@ -2275,14 +2332,22 @@ impl<'a> App<'a> {
       return format!("{ended} — press any key to close pane");
     }
     if self.keys.is_prefix() {
+      if self.workspace_host.is_some() {
+        return " ? Shortcuts   d Workspace   s Sessions   c New   % Split right   \" Split below"
+          .into();
+      }
       return format!(
-        " {} | PREFIX  % split right  \" split below  arrows focus  c new  s sessions  : commands  d detach  ? help",
+        " {} | PREFIX  ? Shortcuts  d Detach  s Sessions  c New  % Split right  \" Split below",
         self.connection_history_status()
       );
     }
     if Instant::now() < self.message_until {
       return format!(" {} | {}", self.connection_history_status(), self.message);
     }
+    self.session_status()
+  }
+
+  fn session_status(&self) -> String {
     let name = self
       .view
       .as_ref()
@@ -2306,8 +2371,32 @@ impl<'a> App<'a> {
       .values()
       .any(|pane| pane.connected && pane.control.state().leases().layout.owned_by_client);
     let program = self.program_status();
+    if let Some(host) = &self.workspace_host {
+      let mut status = String::new();
+      if self.connection_status() != "connected" {
+        status.push_str(" | ");
+        status.push_str(self.connection_status());
+      } else if !input {
+        status.push_str(" | view only");
+      }
+      if let Some(view) = &self.view {
+        if view.panes.len() > 1 {
+          use std::fmt::Write as _;
+          let _ = write!(status, " | pane {index}/{}", view.panes.len());
+        }
+        if view.zoomed_terminal_id.is_some() {
+          status.push_str(" | ZOOM");
+        }
+      }
+      if let Some(state) = self.panes.get(&self.focused).and_then(Pane::history_state) {
+        status.push_str(" | history ");
+        status.push_str(state);
+      }
+      status.push_str(&program);
+      return crate::workspace::focus_line(self.size.0, host, name, &status, &self.prefix.label);
+    }
     format!(
-      " {} | ctmux [{name}] pane {index}{program} | {} | {} | {} ? help | {}/{} sessions ",
+      " {} | ctmux [{name}] pane {index}{program} | {} | {} | {} ? Shortcuts | {}/{} sessions ",
       self.connection_history_status(),
       if input { "input" } else { "view only" },
       if layout {
@@ -2541,40 +2630,11 @@ impl<'a> App<'a> {
         );
         lines
       }
-      Overlay::None => Vec::new(),
+      Overlay::None | Overlay::Help(_) => Vec::new(),
       Overlay::Kill(_) => vec!["Terminate active pane? y confirms; any other key cancels".into()],
       Overlay::Sessions(_) | Overlay::SessionName(_) | Overlay::KillSession { .. } => {
         self.session_overlay_lines()
       }
-      Overlay::Help => vec![
-        format!("Commands after {} — any key closes help", self.prefix.label),
-        "%: split right    \": split below".into(),
-        "Arrows: focus pane    o: next pane    z: zoom    x: terminate (confirm)".into(),
-        ";: last pane    q: pane numbers (1–9 selects)".into(),
-        "{/}: swap with previous/next pane    !: move pane to a new session".into(),
-        "Ctrl/Alt arrows resize panes by 1/5 cells after prefix.".into(),
-        "Mouse: drag dividers to resize; Esc cancels remaining movement.".into(),
-        "Focus/resize arrows repeat for 500 ms; other commands need a fresh prefix.".into(),
-        "c: new session    n/p: next/previous    l/L: last    s/w: session list".into(),
-        ": command prompt (pane, session, and ownership commands)".into(),
-        "Prompt panes: split-window, select-pane, resize-pane, kill-pane".into(),
-        "Prompt navigation: last-pane, select-pane -t NUMBER, display-panes".into(),
-        "Prompt moves: swap-pane -U/-D [-d], break-pane [-d] [-n NAME]".into(),
-        "move-pane -L|-R|-U|-D NUMBER|SESSION:NUMBER · list-panes".into(),
-        "float-pane [LEFT TOP WIDTH HEIGHT] in % · detach-pane · dock-pane [NUMBER]".into(),
-        "close-pane · undo-close (60 seconds)".into(),
-        "Prompt sessions: new-session, switch-client, list-sessions, rename-session, kill-session"
-          .into(),
-        "Prompt ownership: take-input/release-input, take-resize/release-resize".into(),
-        "Input requests: allow-input, decline-input, cancel-input. I reclaims lent input.".into(),
-        "[: history/copy mode    ]: paste copied text    A: archives".into(),
-        "r: redraw    I: take/release input    R: take/release resize".into(),
-        "d: detach (sessions keep running)    Esc: cancel prefix".into(),
-        format!(
-          "{} twice sends the prefix to the active pane.",
-          self.prefix.label
-        ),
-      ],
     }
   }
 }

@@ -159,7 +159,6 @@ pub fn lease_current_executable() -> io::Result<Option<Lease>> {
 ///
 /// # Errors
 /// Returns an error if the detected installation could not be retained.
-#[cfg(unix)]
 pub fn lease_resolved_executable(executable: &Path) -> io::Result<Option<Lease>> {
   lease_executable(executable)
 }

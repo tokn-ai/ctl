@@ -321,6 +321,7 @@ async fn exercise_hotreload(replacement_applied: bool) -> Result<HotreloadReceip
         last_outcome: Some(HotreloadOutcome {
           reload_id: request.reload_id,
           result: HotreloadResult::Applied {
+            previous_pid: None,
             sha256: request.sha256,
           },
         }),

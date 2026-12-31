@@ -22,9 +22,7 @@ use std::path::{Path, PathBuf};
 
 pub use catalog::{CatalogEntry, CatalogOrigin, DesktopSelection, DesktopSource, UpdaterSelection};
 pub use default_selection::{DefaultDesktopAction, DefaultSelection, RuntimeDefault};
-#[cfg(unix)]
-pub use leases::lease_resolved_executable;
-pub use leases::{Lease, lease_current_executable};
+pub use leases::{Lease, lease_current_executable, lease_resolved_executable};
 
 /// Local updater capability for the installed payload layout.
 pub const DEVELOPMENT_LAYOUT_VERSION: u16 = DESKTOP_OBJECT_PATH_LAYOUT_VERSION;

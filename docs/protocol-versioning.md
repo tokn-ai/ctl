@@ -1333,3 +1333,17 @@ read devices from connected local Tailscale leases. Profile-scoped
 Clients skip the request on older daemons and retain installed-client
 discovery. The existing VPN status exchange, `ctl_remote_vpn`, other named
 contracts and the product release version are unchanged.
+
+## Windows terminal daemon hotreload
+
+The first `ctmux_control` change after v0.2.0 advances `1.1.4` (build 4)
+to `1.2.5` (build 5). On Windows, `inspect_hotreload` advertises support and
+`activate_hotreload` can replace the daemon process. The applied outcome adds
+`previous_pid`. Clients verify it against the prepared owner and check the new
+PID, unchanged logical instance, next generation, reload ID, digest and build.
+Windows still reports unsupported and refuses activation when an earlier
+hotreload contract is negotiated. Unix uses the original PID and omits the
+new field. Contracts `1.0.1`, `1.1.2`, `1.1.3` and `1.1.4` remain supported.
+The Windows console-host protocol and bootstrap format each start at private
+version 1. The `ctmux` data contract stays at `1.5.35` (build 35). Other named
+contracts and product version `0.2.0` are unchanged.

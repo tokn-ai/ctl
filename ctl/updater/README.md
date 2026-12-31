@@ -29,11 +29,16 @@ Run `ctlup install updater --channel nightly` or `--channel stable` to select
 ctlup's own channel. Run `ctlup status updater` to see the selected build and
 `ctlup update updater` to follow that channel.
 
-On Linux and macOS, run `ctlup hotreload ctmuxd` after selecting the desired
-runtime. The running daemon must support hotreload. The new build takes over the
-same daemon PID and terminal sessions. Attached clients may reconnect briefly.
-Use `--socket PATH` for a custom daemon socket and `--json` for the verified build,
-daemon PID, and reload generation.
+On Linux, macOS and Windows, run `ctlup hotreload ctmuxd` after selecting
+the desired runtime. Both builds must support hotreload. The new daemon
+keeps the live terminal sessions and clients reconnect. Unix keeps the daemon
+PID. Windows launches a replacement daemon and keeps the existing console
+host. Windows daemons predating the host require a fresh start before they
+can support hotreload.
+
+Use `--local-wsl` on Windows to reload the Local WSL endpoint. Use `--socket PATH`
+for a custom socket or pipe. Add `--json` for the verified build, daemon PID
+and reload generation.
 
 If both builds support workspace recovery and the daemon reports a recoverable
 hotreload failure, an interactive terminal offers a recovery restart. It stops

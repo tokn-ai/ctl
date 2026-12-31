@@ -37,7 +37,7 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 use uuid::Uuid;
 
 mod hotreload;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use hotreload::run_inherited;
 
 mod admission;
@@ -81,7 +81,7 @@ const HOTRELOAD_CONFIRMATION_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-  any(target_os = "linux", target_os = "macos"),
+  any(target_os = "linux", target_os = "macos", windows),
   derive(serde::Deserialize, serde::Serialize)
 )]
 pub struct DaemonConfig {
@@ -182,7 +182,7 @@ fn attachment_liveness(timeout: Duration) -> Result<AttachmentLiveness, DaemonEr
 /// Returns an error when the runtime directory or socket cannot be prepared,
 /// the endpoint is already served, or the accept loop fails.
 pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
-  run_with_profile(config, false).await
+  run_with_profile(config, Profile::Embedded).await
 }
 
 /// Runs the daemon with automatic recovery for the selected local endpoint.
@@ -190,13 +190,35 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
 /// # Errors
 /// Returns an error if the workspace or local endpoints cannot be opened.
 pub async fn run_with_workspace(config: DaemonConfig) -> Result<(), DaemonError> {
-  run_with_profile(config, true).await
+  run_with_profile(config, Profile::Workspace).await
 }
 
-async fn run_with_profile(config: DaemonConfig, workspace: bool) -> Result<(), DaemonError> {
+/// Runs without workspace persistence inside a process that handles the
+/// private Windows host entry point and can be replaced on hotreload.
+///
+/// # Errors
+/// Returns an error if the endpoints cannot be opened or the server fails.
+#[cfg(windows)]
+#[doc(hidden)]
+pub async fn run_standalone(config: DaemonConfig) -> Result<(), DaemonError> {
+  run_with_profile(config, Profile::Standalone).await
+}
+
+enum Profile {
+  Embedded,
+  Workspace,
+  #[cfg(windows)]
+  Standalone,
+}
+
+async fn run_with_profile(config: DaemonConfig, profile: Profile) -> Result<(), DaemonError> {
   let attachment_liveness = attachment_liveness(config.attachment_liveness_timeout)?;
   let (endpoints, sessions) = prepare_daemon(&config).await?;
-  let (connections, restart) = if workspace {
+  #[cfg(windows)]
+  if !matches!(profile, Profile::Embedded) {
+    sessions.enable_windows_handoff();
+  }
+  let (connections, restart) = if matches!(profile, Profile::Workspace) {
     let workspace = Workspace::for_endpoint(&config.socket_path).map_err(DaemonError::Workspace)?;
     workspace
       .restore(&sessions)
@@ -230,6 +252,17 @@ async fn serve_with_workspace(
   attachment_liveness: AttachmentLiveness,
   restored: Option<(u64, HotreloadOutcome)>,
 ) -> Result<(), DaemonError> {
+  // A new controller has no saved revision yet. Commit the restored
+  // workspace once before admitting clients, then resume periodic saves.
+  if restored.is_some()
+    && let Some(workspace) = &restart.workspace
+  {
+    if workspace.flush_async(sessions).await.is_ok() {
+      workspace.retire_inline_checkpoint();
+    } else {
+      crate::workspace_runtime::report_unavailable("daemon_workspace_save_failed");
+    }
+  }
   let serving = serve_prepared(
     config,
     endpoints,
@@ -276,7 +309,7 @@ async fn serve_prepared(
   // The last shell can exit during handoff. Keep the restored control endpoint
   // available long enough for the requester to observe the result in that case.
   let mut confirming_hotreload = restored.is_some();
-  let (hotreload, mut activations) = hotreload::Control::channel(sessions.instance_id(), restored);
+  let (hotreload, mut activations) = hotreload::Control::channel(sessions, restored);
   let initial_idle_timeout = if confirming_hotreload {
     HOTRELOAD_CONFIRMATION_GRACE
   } else {
@@ -730,6 +763,13 @@ async fn handle_hotreload_request(
     return Ok(());
   }
   let mut status = hotreload.status();
+  #[cfg(windows)]
+  if protocol_version < ctmux_ipc::LOCAL_CONTROL_CONTRACT_V1_2_5 {
+    // Older controllers require a same-PID exec and cannot verify a successor.
+    status.supported = false;
+    status.last_outcome = None;
+    status.recovery_allowed = false;
+  }
   if let LocalControlClientMessage::ActivateHotreload { request } = request {
     if !status.supported {
       send_local_control_error(

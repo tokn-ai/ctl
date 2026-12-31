@@ -20,6 +20,7 @@ members = [
   "apps/tui",
   "ctmux/ipc",
   "ctmux/process-info",
+  "ctmux/pty-host",
   "ctmux/proto",
   "ctream/proto",
   "ctream/client",
@@ -81,6 +82,7 @@ hex = "0.4.3"
 mio = { version = "1.2.5", default-features = false }
 nix = { version = "0.32.0", default-features = false, features = ["fs"] }
 portable-pty = "0.9.0"
+ctmux-pty-host = { path = "ctmux/pty-host", version = "=0.2.0" }
 ctmux-process-info = { path = "ctmux/process-info", version = "=0.2.0" }
 ctmux-core = { path = "ctmux/core", version = "=0.2.0" }
 ctmuxd = { path = "ctmux/daemon", version = "=0.2.0" }

@@ -40,7 +40,7 @@ pub(super) enum Command {
   Install(InstallArguments),
   /// Update the selected package from its tracked channel.
   Update(UpdateArguments),
-  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  #[cfg(any(target_os = "linux", target_os = "macos", windows))]
   /// Replace a running local daemon with the selected installed build.
   Hotreload(HotreloadArguments),
   /// Show or select the installed builds launched by this account's commands and app.
@@ -140,12 +140,16 @@ pub(super) enum Command {
   UpdaterChannelTracked,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug, Args)]
 pub(super) struct HotreloadArguments {
   #[arg(value_enum)]
   pub component: HotreloadComponent,
-  /// Override the local ctmuxd socket.
+  /// Use the Windows daemon for Local WSL terminals.
+  #[cfg(windows)]
+  #[arg(long, conflicts_with = "socket")]
+  pub local_wsl: bool,
+  /// Override the local ctmuxd socket or Windows named pipe.
   #[arg(long, short = 'S')]
   pub socket: Option<PathBuf>,
   /// Print the verified reload outcome as JSON.
@@ -153,7 +157,7 @@ pub(super) struct HotreloadArguments {
   pub json: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum HotreloadComponent {
   Ctmuxd,

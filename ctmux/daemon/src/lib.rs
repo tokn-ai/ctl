@@ -14,11 +14,14 @@ mod unix_fd;
 mod workspace_runtime;
 mod workspace_store;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use server::run_inherited;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[doc(hidden)]
 pub const COMPACT_HANDOFF_MARKER: &str = "ctmuxd-handoff-compact-v2\n";
+#[cfg(windows)]
+#[doc(hidden)]
+pub use server::run_standalone;
 #[doc(hidden)]
 pub use server::run_with_workspace;
 pub use server::{

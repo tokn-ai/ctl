@@ -36,12 +36,10 @@ pub(super) struct Observer {
 }
 
 impl Observer {
-  #[cfg(any(unix, test))]
   pub(super) fn is_empty(&self) -> bool {
     self.pending.is_none()
   }
 
-  #[cfg(any(unix, test))]
   pub(super) fn valid(&self) -> bool {
     self
       .pending

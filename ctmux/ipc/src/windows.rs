@@ -37,6 +37,25 @@ impl Listener {
       .create_tokio()
       .map(Self)
   }
+  /// Register an additional owner-only duplex pipe instance in the new
+  /// daemon runtime. Normal startup always uses an exclusive first instance.
+  ///
+  /// # Errors
+  /// Returns a name, ACL or completion port registration error.
+  #[doc(hidden)]
+  pub fn from_handoff(path: &Path, pipe: std::os::windows::io::OwnedHandle) -> io::Result<Self> {
+    use interprocess::os::windows::named_pipe::{
+      PipeListenerOptions, local_socket::tokio::Listener as LocalListener, pipe_mode::Bytes,
+      tokio::PipeListener,
+    };
+    let descriptor = SecurityDescriptor::deserialize(u16cstr!("D:P(A;;GA;;;OW)"))?;
+    let options = PipeListenerOptions::new()
+      .path(path.as_os_str().to_owned())
+      .security_descriptor(Some(descriptor));
+    let inner = PipeListener::<Bytes, Bytes>::from_handle_and_options(pipe, options)?;
+    Ok(Self(LocalListener::from(inner).into()))
+  }
+
   /// Accepts a local client.
   ///
   /// # Errors

@@ -1,0 +1,34 @@
+[package]
+name = "ctmux-pty-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Windows pseudoconsole ownership and direct I/O handles for ctmuxd"
+readme = "README.md"
+publish = ["crates-io"]
+
+[target.'cfg(windows)'.dependencies]
+portable-pty.workspace = true
+interprocess = "2.4.9"
+widestring = "1.2.1"
+serde.workspace = true
+serde_json.workspace = true
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

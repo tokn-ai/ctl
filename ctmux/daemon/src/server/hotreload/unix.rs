@@ -1,10 +1,10 @@
-use super::{Control, Job};
+use super::activation::{begin_cut, drain_connections, valid_reload};
 use crate::COMPACT_HANDOFF_MARKER;
 use crate::handoff_file::{HandoffFile, read_inherited};
 use crate::server::{
   ConnectionTracker, DaemonConfig, DaemonEndpoints, DaemonError, EndpointStartupLock,
   RestartCoordinator, SessionManager, SocketGuard, attachment_liveness, daemon_runtime,
-  endpoint_startup_lock_path, send_local_control_error, serve_with_workspace,
+  endpoint_startup_lock_path, serve_with_workspace,
 };
 use crate::session::handoff::HandoffEncoding;
 use crate::workspace_runtime::{Workspace, report_unavailable};
@@ -13,9 +13,8 @@ use ctl_core::{
   installations::{Lease, lease_resolved_executable},
 };
 use ctmux_ipc::{
-  HotreloadOutcome, HotreloadRequest, HotreloadResult, HotreloadStatus,
-  LOCAL_CONTROL_CONTRACT_V1_1_2, LOCAL_CONTROL_CONTRACT_V1_1_3, LocalControlErrorCode,
-  LocalControlServerMessage, control_socket_path, write_local_control_frame,
+  HotreloadOutcome, HotreloadRequest, HotreloadResult, LOCAL_CONTROL_CONTRACT_V1_1_2,
+  LOCAL_CONTROL_CONTRACT_V1_1_3, control_socket_path,
 };
 use rustix::fs::{CWD, FlockOperation, Mode, OFlags, flock, openat};
 use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
@@ -32,12 +31,9 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::UnixListener;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout};
 
-const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
 const FORMAT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize, Serialize)]
 struct Bootstrap {
@@ -108,7 +104,7 @@ impl SavedListener {
   }
 }
 
-struct Candidate {
+pub(super) struct Candidate {
   path: PathBuf,
   identity: ExecutableIdentity,
   lease: Option<Lease>,
@@ -175,7 +171,7 @@ impl ExecutableIdentity {
 }
 
 impl Candidate {
-  async fn prepare(request: &HotreloadRequest, workspace: bool) -> io::Result<Self> {
+  pub(super) async fn prepare(request: &HotreloadRequest, workspace: bool) -> io::Result<Self> {
     let selected = PathBuf::from(&request.executable);
     if !selected.is_absolute() {
       return Err(invalid(
@@ -260,125 +256,7 @@ async fn supports_compact_handoff(path: &Path) -> bool {
   .is_ok_and(|result| result.is_ok_and(|supported| supported))
 }
 
-pub(in crate::server) async fn activate(
-  Job {
-    request,
-    mut stream,
-  }: Job,
-  control: &Control,
-  config: &DaemonConfig,
-  endpoints: &DaemonEndpoints,
-  sessions: &SessionManager,
-  connections: &ConnectionTracker,
-  restart: &RestartCoordinator,
-) {
-  let generation = match next_generation(&control.status(), &request) {
-    Ok(generation) => generation,
-    Err(error) => {
-      // A stale request must not replace the outcome of a newer activation.
-      reject(&mut stream, error).await;
-      return;
-    }
-  };
-  control.set_recovery_allowed(false);
-  let workspace = restart.workspace.is_some();
-  let verified = timeout(PREFLIGHT_TIMEOUT, Candidate::prepare(&request, workspace))
-    .await
-    .map_err(|_| {
-      io::Error::new(
-        io::ErrorKind::TimedOut,
-        "ctmuxd hotreload candidate verification timed out",
-      )
-    })
-    .and_then(|result| result);
-  let candidate = match verified {
-    Ok(candidate) => candidate,
-    Err(error) => {
-      control.record_failure(request.reload_id, error.to_string(), false);
-      reject(&mut stream, error).await;
-      return;
-    }
-  };
-  let result = match prepare_cut(candidate, config, endpoints, restart).await {
-    Ok(cut) => {
-      let message = LocalControlServerMessage::HotreloadAccepted {
-        reload_id: request.reload_id.clone(),
-      };
-      if matches!(
-        timeout(
-          RESPONSE_TIMEOUT,
-          write_local_control_frame(&mut stream, &message)
-        )
-        .await,
-        Ok(Ok(()))
-      ) {
-        drop(stream);
-        cut
-          .activate(
-            request.clone(),
-            generation,
-            config,
-            sessions,
-            connections,
-            workspace,
-          )
-          .await
-      } else {
-        Err(io::Error::other("could not acknowledge ctmuxd hotreload"))
-      }
-    }
-    Err(error) => {
-      let message = error.to_string();
-      control.record_failure(request.reload_id, message, workspace);
-      reject(&mut stream, error).await;
-      return;
-    }
-  };
-  let Err(error) = result;
-  control.record_failure(request.reload_id, error.to_string(), workspace);
-}
-
-fn next_generation(status: &HotreloadStatus, request: &HotreloadRequest) -> io::Result<u64> {
-  if request.expected_pid != status.pid
-    || request.expected_instance != status.instance_id
-    || request.expected_generation != status.generation
-    || status
-      .last_outcome
-      .as_ref()
-      .is_some_and(|last| last.reload_id == request.reload_id)
-  {
-    return Err(invalid(
-      "ctmuxd hotreload owner or generation changed; prepare again",
-    ));
-  }
-  if !valid_reload(&request.reload_id, &request.sha256) {
-    return Err(invalid("invalid ctmuxd hotreload identity or digest"));
-  }
-  status
-    .generation
-    .checked_add(1)
-    .ok_or_else(|| invalid("ctmuxd hotreload generation exhausted"))
-}
-
-fn valid_reload(reload_id: &str, sha256: &str) -> bool {
-  reload_id.len() == 36
-    && uuid::Uuid::parse_str(reload_id).is_ok()
-    && sha256.len() == 64
-    && sha256
-      .bytes()
-      .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-async fn reject(stream: &mut ctmux_ipc::Stream, error: io::Error) {
-  let message = error.to_string();
-  let _sent = timeout(
-    RESPONSE_TIMEOUT,
-    send_local_control_error(stream, LocalControlErrorCode::InvalidRequest, &message),
-  )
-  .await;
-}
-
-struct Cut {
+pub(super) struct Cut {
   candidate: Candidate,
   data: OwnedFd,
   control: OwnedFd,
@@ -390,20 +268,13 @@ struct Cut {
   deadline: Instant,
 }
 
-async fn prepare_cut(
+pub(super) async fn prepare_cut(
   candidate: Candidate,
   config: &DaemonConfig,
   endpoints: &DaemonEndpoints,
   restart: &RestartCoordinator,
 ) -> io::Result<Cut> {
-  let pause = restart.try_begin_hotreload().map_err(io::Error::other)?;
-  let deadline = Instant::now() + DRAIN_TIMEOUT;
-  if !pause.wait_drained(deadline).await {
-    return Err(io::Error::new(
-      io::ErrorKind::TimedOut,
-      "ctmuxd still has an active native operation",
-    ));
-  }
+  let (pause, deadline) = begin_cut(restart).await?;
   let startup_lock = EndpointStartupLock::acquire_with(
     &config.socket_path,
     FlockOperation::NonBlockingLockExclusive,
@@ -434,7 +305,7 @@ async fn prepare_cut(
 }
 
 impl Cut {
-  async fn activate(
+  pub(super) async fn activate(
     self,
     request: HotreloadRequest,
     generation: u64,
@@ -443,20 +314,7 @@ impl Cut {
     connections: &ConnectionTracker,
     workspace: bool,
   ) -> Result<std::convert::Infallible, io::Error> {
-    self.pause.cancel_connections();
-    timeout_at(self.deadline, async {
-      while connections.count() != 0 {
-        connections.changed().await;
-      }
-    })
-    .await
-    .map_err(|_| {
-      io::Error::new(
-        io::ErrorKind::TimedOut,
-        "ctmuxd transports did not disconnect before hotreload",
-      )
-    })?;
-
+    drain_connections(&self.pause, self.deadline, connections).await?;
     let Self {
       candidate,
       data,
@@ -605,16 +463,12 @@ pub async fn run_inherited(bootstrap_fd: RawFd) -> Result<(), DaemonError> {
   };
   drop(startup);
   let (connections, restart) = workspace_runtime(workspace, &config, &sessions);
-  if let Some(workspace) = &restart.workspace {
-    if workspace.flush_async(&sessions).await.is_ok() {
-      workspace.retire_inline_checkpoint();
-    } else {
-      report_unavailable("daemon_workspace_save_failed");
-    }
-  }
   let outcome = HotreloadOutcome {
     reload_id,
-    result: HotreloadResult::Applied { sha256 },
+    result: HotreloadResult::Applied {
+      sha256,
+      previous_pid: None,
+    },
   };
   serve_with_workspace(
     &config,

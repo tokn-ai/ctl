@@ -177,6 +177,7 @@ async fn serve_reload(listener: &UnixListener, candidate: &ComponentInfo) -> Hot
       last_outcome: Some(HotreloadOutcome {
         reload_id: request.reload_id.clone(),
         result: HotreloadResult::Applied {
+          previous_pid: None,
           sha256: request.sha256.clone(),
         },
       }),

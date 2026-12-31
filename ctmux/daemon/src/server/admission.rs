@@ -52,7 +52,6 @@ pub(super) struct MutationPermit {
   kind: MutationKind,
 }
 
-#[cfg_attr(windows, allow(dead_code, reason = "no Windows exec handoff"))]
 pub(super) struct HotreloadPause {
   pause: AdmissionPause,
 }
@@ -151,7 +150,6 @@ impl RestartCoordinator {
     permit.run_blocking(operation).await.map(Some)
   }
 
-  #[cfg_attr(windows, allow(dead_code, reason = "no Windows exec handoff"))]
   pub(super) fn try_begin_hotreload(&self) -> Result<HotreloadPause, RestartCoordinatorError> {
     self
       .admission
@@ -252,7 +250,6 @@ impl Clone for MutationPermit {
   }
 }
 
-#[cfg_attr(windows, allow(dead_code, reason = "no Windows exec handoff"))]
 impl HotreloadPause {
   pub(super) async fn wait_drained(&self, deadline: Instant) -> bool {
     self

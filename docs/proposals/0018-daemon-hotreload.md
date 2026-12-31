@@ -6,7 +6,7 @@
 
 ## Summary
 
-The first production command is `ctlup hotreload ctmuxd` on macOS and Linux.
+The first production command is `ctlup hotreload ctmuxd` on macOS, Linux and Windows.
 It activates a verified replacement while retaining shell processes and PTYs.
 Clients can briefly disconnect and reattach. Extending the same model to ctld
 would allow its SSH connections and VPN tunnels to survive replacement.
@@ -72,10 +72,12 @@ The composed state-transfer proof passes on macOS and Linux, including six actua
 image replacements. Existing daemon observer tests, AVT/core tests, strict
 workspace Clippy and formatting checks pass. Protocol changes: none.
 
-The first platform targets are macOS and Linux. Windows hotreload remains
-unsupported until complete ConPTY ownership transfer is demonstrated through a
-supported mechanism. The new operation refuses unsupported owners, resources,
-and state formats without silently invoking destructive restart.
+Windows uses a [persistent console host](../daemon-hotreload.md#windows-console-ownership)
+from the first pane launch. The host owns the native consoles and provides
+direct pipe and process handles. It stays on its initial build until the
+endpoint closes. A verified daemon with a new PID takes over all terminal
+I/O, parsing, state and client handling. The previous daemon exits. Older
+Windows owners lack this transfer mechanism and refuse live replacement.
 
 Ctld adopts the same OpenSSH masters and VPN containers, preserves anchor pipes,
 and restores active forwarding streams including buffered bytes and half-close
@@ -105,8 +107,9 @@ account through fixed maintenance operations.
 
 1. Hotreload preserves existing live resources; ordinary restart stays explicit
    and destructive. There is no hidden cold-restart fallback.
-2. Successful activation leaves no old selected-daemon executable image or old
-   resource worker. Same-PID exec is reported accurately.
+2. Successful activation replaces the entire selected daemon. Unix keeps the
+   PID. Windows reports the PID transition and retains only the dedicated
+   console host for its endpoint.
 3. Exactly one owner reads, writes, mutates, or reaps each resource. Descriptor
    inheritance does not bypass owner validation or lifetime fencing.
 4. A consumed output/relay byte is exported or committed before quiescence;
@@ -133,7 +136,7 @@ changes to `ctld_lifecycle` or `ctl_maintenance`.
 
 ## Out of scope
 
-Retaining old resource workers, upgrading OpenSSH or a VPN engine image,
+Retaining a previous daemon as a worker, upgrading OpenSSH or a VPN engine image,
 restoring sessions after an arbitrary daemon crash or machine restart,
 force-killing unsupported owners, and retrofitting handoff into already-running
 legacy binaries that cannot cooperate.
@@ -144,7 +147,6 @@ legacy binaries that cannot cooperate.
   macOS and Linux with representative terminal and forwarding loads?
 - Which runtime checkpoint formats will supported replacement pairs accept,
   including deliberate exec-back after a safe import failure?
-- What supported Windows mechanism, if any, can satisfy full ConPTY takeover?
 
 ## Detailed specifications
 

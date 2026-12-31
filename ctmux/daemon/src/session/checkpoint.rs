@@ -18,7 +18,6 @@ use ctmux_proto::{
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, sync::Arc};
-#[cfg(unix)]
 use std::{io::Write, iter};
 use thiserror::Error;
 
@@ -26,7 +25,6 @@ use thiserror::Error;
 mod tests;
 
 const VERSION: u32 = 1;
-#[cfg(unix)]
 const COMPACT_LENGTH_BYTES: usize = size_of::<u32>();
 
 #[derive(Clone, Copy)]
@@ -40,7 +38,6 @@ pub(super) struct CheckpointLimits {
 pub(super) enum CheckpointError {
   #[error("terminal checkpoint exceeds its {0}-byte limit")]
   EncodedLimit(usize),
-  #[cfg(unix)]
   #[error("terminal checkpoint content encoding: {0}")]
   CompactEncoding(#[from] io::Error),
   #[error("unsupported terminal checkpoint version {0}")]
@@ -99,6 +96,7 @@ struct SavedProjection {
 impl TerminalState {
   /// Export only after the caller has reached a committed terminal-state cut.
   /// The encoded bytes can contain unredacted output and shell state.
+  #[cfg(any(unix, test))]
   pub(super) fn encode_runtime_checkpoint(
     &self,
     max_encoded_bytes: usize,
@@ -113,6 +111,7 @@ impl TerminalState {
   }
 
   /// Decode a complete private checkpoint before making it visible to workers.
+  #[cfg(any(unix, test))]
   pub(super) fn decode_runtime_checkpoint(
     bytes: &[u8],
     limits: CheckpointLimits,
@@ -124,7 +123,6 @@ impl TerminalState {
     saved.restore(limits)
   }
 
-  #[cfg(unix)]
   pub(super) fn encode_compact_runtime_checkpoint(
     &self,
     limits: CheckpointLimits,
@@ -153,7 +151,6 @@ impl TerminalState {
     Ok(output.bytes)
   }
 
-  #[cfg(unix)]
   pub(super) fn decode_compact_runtime_checkpoint(
     mut bytes: &[u8],
     limits: CheckpointLimits,
@@ -169,7 +166,6 @@ impl TerminalState {
 }
 
 impl SavedTerminal {
-  #[cfg(unix)]
   fn write_compact_content(&mut self, mut output: impl Write) -> Result<(), CheckpointError> {
     self.vt.write_compact_buffers(&mut output)?;
     self
@@ -179,7 +175,6 @@ impl SavedTerminal {
     Ok(())
   }
 
-  #[cfg(unix)]
   fn read_compact_content(
     &mut self,
     mut content: &[u8],
@@ -198,7 +193,6 @@ impl SavedTerminal {
     Ok(())
   }
 
-  #[cfg(unix)]
   fn compact_fields(&mut self) -> impl Iterator<Item = CompactField<'_>> {
     self
       .history
@@ -398,7 +392,6 @@ fn restore_replacement(
 }
 
 impl SavedProjection {
-  #[cfg(unix)]
   fn compact_fields(&mut self) -> impl Iterator<Item = CompactField<'_>> {
     [
       CompactField::Bytes(&mut self.checkpoint.payload),
@@ -555,13 +548,11 @@ fn restore_rows(
   Ok(Arc::new(PhysicalHistory::new(rows)))
 }
 
-#[cfg(unix)]
 enum CompactField<'a> {
   Text(&'a mut String),
   Bytes(&'a mut Vec<u8>),
 }
 
-#[cfg(unix)]
 impl CompactField<'_> {
   fn write(self, mut output: impl Write) -> Result<(), CheckpointError> {
     let data = match &self {
@@ -592,14 +583,12 @@ impl CompactField<'_> {
   }
 }
 
-#[cfg(unix)]
 fn compact_length(length: usize) -> Result<[u8; COMPACT_LENGTH_BYTES], CheckpointError> {
   u32::try_from(length)
     .map(u32::to_be_bytes)
     .map_err(|_| CheckpointError::Invalid("compact content length exceeds u32"))
 }
 
-#[cfg(unix)]
 fn take_compact_bytes<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], CheckpointError> {
   let (length, data) = input
     .split_first_chunk::<COMPACT_LENGTH_BYTES>()

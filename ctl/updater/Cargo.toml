@@ -45,6 +45,7 @@ ctmux-ipc.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+ctmux-ipc.workspace = true
 dunce = "1.0"
 lnks = { version = "0.2", default-features = false }
 zip.workspace = true

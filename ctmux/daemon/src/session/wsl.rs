@@ -22,6 +22,15 @@ pub(crate) struct Inspector(Arc<File>);
 
 #[cfg(windows)]
 impl Inspector {
+  pub(super) fn checkpoint(&self) -> usize {
+    use std::os::windows::io::AsRawHandle as _;
+    self.0.as_raw_handle() as usize
+  }
+
+  pub(super) fn restore(file: File) -> Self {
+    Self(Arc::new(file))
+  }
+
   pub(super) fn attach(command: &mut CommandSpec) -> Option<Self> {
     const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
     const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;

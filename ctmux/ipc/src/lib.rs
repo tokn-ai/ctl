@@ -44,7 +44,7 @@ const MAX_LOCAL_CONTROL_FRAME_SIZE: usize = 64 * 1024;
 /// This protocol is intentionally separate from `ctmux-proto`: `ctl-agent` relays
 /// only the ordinary data endpoint and must never expose daemon-global local
 /// maintenance operations to remote `ctmux_tunnel` clients.
-pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 4;
+pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 5;
 /// First published local-control wire contract. Keep this identity immutable.
 pub const LOCAL_CONTROL_CONTRACT_V1_0_1: ProtocolVersion = ProtocolVersion::new(1, 0, 1);
 /// Owner-local hotreload inspection and activation.
@@ -53,12 +53,15 @@ pub const LOCAL_CONTROL_CONTRACT_V1_1_2: ProtocolVersion = ProtocolVersion::new(
 pub const LOCAL_CONTROL_CONTRACT_V1_1_3: ProtocolVersion = ProtocolVersion::new(1, 1, 3);
 /// Owner-local inspection of cumulative data-frame counters.
 pub const LOCAL_CONTROL_CONTRACT_V1_1_4: ProtocolVersion = ProtocolVersion::new(1, 1, 4);
-pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_4;
+/// Windows can transfer a live instance to a verified successor PID.
+pub const LOCAL_CONTROL_CONTRACT_V1_2_5: ProtocolVersion = ProtocolVersion::new(1, 2, 5);
+pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_2_5;
 pub const LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   LOCAL_CONTROL_CONTRACT_V1_0_1,
   LOCAL_CONTROL_CONTRACT_V1_1_2,
   LOCAL_CONTROL_CONTRACT_V1_1_3,
   LOCAL_CONTROL_CONTRACT_V1_1_4,
+  LOCAL_CONTROL_CONTRACT_V1_2_5,
 ];
 
 #[must_use]
@@ -254,8 +257,15 @@ pub struct HotreloadOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum HotreloadResult {
-  Applied { sha256: String },
-  Failed { message: String },
+  Applied {
+    sha256: String,
+    /// Set only for a cross-process Windows handoff negotiated on 1.2.5+.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_pid: Option<u32>,
+  },
+  Failed {
+    message: String,
+  },
 }
 
 /// Stable errors for the owner-only local-control protocol.

@@ -1,7 +1,5 @@
-#[cfg(unix)]
 mod attachment_checkpoint;
 mod capture;
-#[cfg(any(unix, test))]
 mod checkpoint;
 mod diagnostics;
 mod durable_history;
@@ -18,13 +16,17 @@ pub(crate) mod presence;
 mod program_status;
 mod screen;
 pub(crate) use screen::Screen;
-#[cfg(unix)]
 mod registry_checkpoint;
 mod topology;
+mod transfer;
 #[cfg(unix)]
 mod unix_pty;
 #[cfg(unix)]
 pub(crate) mod unix_workers;
+#[cfg(windows)]
+pub(crate) mod windows_handoff;
+#[cfg(windows)]
+mod windows_workers;
 pub(crate) mod workspace;
 #[cfg(any(windows, test))]
 pub(crate) mod wsl;
@@ -46,9 +48,9 @@ use ctmux_proto::{
   TuiHint,
 };
 use durable_history::DurableHistory;
-#[cfg(windows)]
-use portable_pty::MasterPty;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+#[cfg(unix)]
+use portable_pty::native_pty_system;
+use portable_pty::{CommandBuilder, PtySize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 #[cfg(windows)]
@@ -67,6 +69,10 @@ use unix_pty::{UnixChild, UnixPty};
 #[cfg(unix)]
 use unix_workers::{UnixReader, UnixWorkers};
 use uuid::Uuid;
+#[cfg(windows)]
+use windows_handoff::WindowsHost;
+#[cfg(windows)]
+use windows_workers::{WindowsWorkers, start_session_workers};
 
 const TERMINAL_SCROLLBACK_MAX_ROWS: usize = 10_000;
 const TERMINAL_SCROLLBACK_MAX_CELLS: usize = 1_000_000;
@@ -113,7 +119,11 @@ struct TerminalPty {
   #[cfg(unix)]
   master: UnixPty,
   #[cfg(windows)]
-  master: Box<dyn MasterPty + Send>,
+  master: ctmux_pty_host::Master,
+  #[cfg(windows)]
+  workers: WindowsWorkers,
+  #[cfg(windows)]
+  wsl_inspector: Option<wsl::Inspector>,
   writer: Box<dyn Write + Send>,
   #[cfg(unix)]
   child: UnixChild,
@@ -132,7 +142,7 @@ struct LaunchedPty {
   #[cfg(windows)]
   reader: Box<dyn Read + Send>,
   #[cfg(windows)]
-  child: Box<dyn portable_pty::Child + Send + Sync>,
+  child: ctmux_pty_host::Child,
   #[cfg(windows)]
   initial_output: Vec<u8>,
 }
@@ -144,7 +154,7 @@ struct StartedTerminal {
   #[cfg(windows)]
   reader: Box<dyn Read + Send>,
   #[cfg(windows)]
-  child: Box<dyn portable_pty::Child + Send + Sync>,
+  child: ctmux_pty_host::Child,
 }
 
 impl StartedTerminal {
@@ -164,6 +174,12 @@ pub struct Terminal {
   initial_working_directory: Option<String>,
   #[cfg(windows)]
   wsl_profile: bool,
+  #[cfg(windows)]
+  wsl_inspector: Option<wsl::Inspector>,
+  #[cfg(windows)]
+  workers: WindowsWorkers,
+  #[cfg(windows)]
+  pending_replies: std::sync::atomic::AtomicUsize,
   managed: bool,
   workspace_recovered: AtomicBool,
   workspace_closed: AtomicBool,
@@ -176,7 +192,7 @@ pub struct Terminal {
   leases: Mutex<input::InputLeases>,
   attachments: Mutex<HashMap<String, AttachmentRecord>>,
   #[cfg(windows)]
-  master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+  master: Mutex<Option<ctmux_pty_host::Master>>,
   #[cfg(unix)]
   master: Mutex<Option<UnixPty>>,
   writer: Mutex<Box<dyn Write + Send>>,
@@ -619,8 +635,11 @@ impl Terminal {
       program_status_reply: std::sync::OnceLock::new(),
       #[cfg(unix)]
       child: pty.child,
-      #[cfg(unix)]
       workers: pty.workers,
+      #[cfg(windows)]
+      wsl_inspector: pty.wsl_inspector,
+      #[cfg(windows)]
+      pending_replies: std::sync::atomic::AtomicUsize::new(0),
       events,
       lifecycle: Mutex::new(SessionLifecycle::Running),
       shell_state_publisher: ShellStatePublisher::new(shell_state),
@@ -1191,7 +1210,7 @@ impl Terminal {
     self.snapshot_for_delivery(&lock(&self.state), None, None)
   }
 
-  #[cfg(all(test, unix))]
+  #[cfg(test)]
   pub fn write_input(&self, attachment_id: &str, data: &[u8]) -> Result<(), SessionControlError> {
     self.write_input_for_lease(attachment_id, None, data, false)
   }
@@ -1528,18 +1547,21 @@ impl Terminal {
               break;
             };
             let mut writer = lock(&terminal.writer);
-            if writer
+            let result = writer
               .write_all(program_status::REPLY)
-              .and_then(|()| writer.flush())
-              .is_err()
-            {
+              .and_then(|()| writer.flush());
+            terminal.pending_replies.fetch_sub(1, Ordering::Release);
+            if result.is_err() {
               break;
             }
           }
         });
       tx
     });
-    let _ = tx.try_send(());
+    self.pending_replies.fetch_add(1, Ordering::Release);
+    if tx.try_send(()).is_err() {
+      self.pending_replies.fetch_sub(1, Ordering::Release);
+    }
   }
 
   fn publish_ended(&self, exit_code: Option<u32>) {
@@ -1695,7 +1717,6 @@ type ManagedSessions = HashMap<(Uuid, Uuid), ManagedRun>;
 
 enum ManagedRun {
   Terminal(Arc<Terminal>),
-  #[cfg(unix)]
   Ended {
     session_id: String,
     exit_code: Option<u32>,
@@ -1720,7 +1741,6 @@ impl ManagedRun {
           exit_code,
         })
       }
-      #[cfg(unix)]
       Self::Ended {
         session_id,
         exit_code,
@@ -1737,6 +1757,8 @@ impl ManagedRun {
 struct SessionManagerInner {
   #[cfg(windows)]
   wsl: bool,
+  #[cfg(windows)]
+  host: Mutex<WindowsHost>,
   instance_id: String,
   managed: Mutex<ManagedSessions>,
   registry: Mutex<SessionRegistry>,
@@ -1888,6 +1910,8 @@ impl SessionManager {
   ) -> Self {
     Self {
       inner: Arc::new(SessionManagerInner {
+        #[cfg(windows)]
+        host: Mutex::default(),
         #[cfg(windows)]
         wsl: runtime_path.into_os_string() == ctmux_ipc::wsl_socket_path().as_os_str(),
         instance_id,
@@ -2077,6 +2101,10 @@ impl SessionManager {
     } = launch_pty(
       &terminal_size,
       build_command(command, directory),
+      #[cfg(windows)]
+      &self.inner,
+      #[cfg(windows)]
+      process_inspector.clone(),
       #[cfg(unix)]
       shell_reporter,
     )?;
@@ -2307,7 +2335,6 @@ impl SessionManager {
       .values()
       .filter(|run| match run {
         ManagedRun::Terminal(session) => !registry.terminals.contains_key(&session.id),
-        #[cfg(unix)]
         ManagedRun::Ended { .. } => true,
         ManagedRun::Retired => false,
       })
@@ -2478,38 +2505,6 @@ fn spawn_unix_workers(
   Ok(())
 }
 
-#[cfg(windows)]
-fn start_session_workers(
-  mut child: Box<dyn portable_pty::Child + Send + Sync>,
-  reader: Box<dyn Read + Send>,
-  session: &Arc<Terminal>,
-  manager: &Arc<SessionManagerInner>,
-) -> Result<(), SessionManagerError> {
-  let session_id = session.id.clone();
-  let reader_session = Arc::clone(session);
-  let reader_thread = std::thread::Builder::new()
-    .name(format!("ctmux-reader-{}", &session_id[..8]))
-    .spawn(move || read_pty(reader, &reader_session))
-    .map_err(SessionManagerError::ReaderThread)?;
-
-  let manager = Arc::downgrade(manager);
-  let waiter_session = Arc::clone(session);
-  std::thread::Builder::new()
-    .name(format!("ctmux-waiter-{}", &session_id[..8]))
-    .spawn(move || {
-      let exit_code = child.wait().ok().map(|status| status.exit_code());
-      // ConPTY keeps the output pipe open until the pseudoconsole closes.
-      // Drop it on this waiter thread while the reader continues to drain.
-      let master = lock(&waiter_session.master).take();
-      drop(master);
-      let _reader_result = reader_thread.join();
-      finish_terminal(&waiter_session, &manager, exit_code);
-    })
-    .map_err(SessionManagerError::WaiterThread)?;
-
-  Ok(())
-}
-
 fn finish_terminal(
   terminal: &Terminal,
   manager: &Weak<SessionManagerInner>,
@@ -2589,6 +2584,7 @@ pub enum PaneMoveError {
   Manager(#[from] SessionManagerError),
 }
 
+#[cfg(unix)]
 fn launch_pty(
   terminal_size: &TerminalSize,
   mut command: CommandBuilder,
@@ -2597,7 +2593,6 @@ fn launch_pty(
   let pair = native_pty_system()
     .openpty(to_pty_size(terminal_size))
     .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
-  #[cfg(unix)]
   let (master, writer, workers, reader) = {
     let master = UnixPty::from_master(pair.master.as_ref())
       .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
@@ -2612,7 +2607,6 @@ fn launch_pty(
     (master, Box::new(writer), workers, reader)
   };
   command.env("TERM", "xterm-256color");
-  #[cfg(unix)]
   command.env("CTMUX_SHELL_STATE_PIPE", shell_reporter.path());
   let child = pair
     .slave
@@ -2620,28 +2614,9 @@ fn launch_pty(
     .map_err(|error| SessionManagerError::Spawn(error.to_string()))?;
   // Capture the birth token while we still own the unreaped child handle.
   // Slow cwd and process tree work runs on the monitor's thread.
-  #[cfg(unix)]
   let process_inspector = child
     .process_id()
     .and_then(|pid| ctmux_process_info::Inspector::new(pid).ok());
-  #[cfg(windows)]
-  let crate::conpty::PtyIo {
-    reader,
-    writer,
-    initial_output,
-  } = {
-    let reader = pair
-      .master
-      .try_clone_reader()
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
-    let writer = pair
-      .master
-      .take_writer()
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
-    crate::conpty::initialize(reader, writer)
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?
-  };
-  #[cfg(unix)]
   let child = {
     let mut spawned = child;
     let owner = spawned
@@ -2663,24 +2638,51 @@ fn launch_pty(
 
   Ok(LaunchedPty {
     pty: TerminalPty {
-      #[cfg(unix)]
       master,
-      #[cfg(windows)]
-      master: pair.master,
       writer,
-      #[cfg(unix)]
       child,
-      #[cfg(unix)]
       workers,
-      #[cfg(unix)]
       shell_reporter: Some(shell_reporter),
     },
-    #[cfg(unix)]
     process_inspector,
     reader,
-    #[cfg(windows)]
+  })
+}
+
+#[cfg(windows)]
+fn launch_pty(
+  terminal_size: &TerminalSize,
+  mut command: CommandBuilder,
+  manager: &SessionManagerInner,
+  wsl_inspector: Option<wsl::Inspector>,
+) -> Result<LaunchedPty, SessionManagerError> {
+  let host = lock(&manager.host)
+    .controller()
+    .map_err(|error| SessionManagerError::Pty(format!("start PTY host: {error}")))?;
+  command.env("TERM", "xterm-256color");
+  let ctmux_pty_host::Pane {
+    master,
+    reader,
+    writer,
     child,
-    #[cfg(windows)]
+  } = host
+    .create(to_pty_size(terminal_size), &command)
+    .map_err(|error| SessionManagerError::Spawn(error.to_string()))?;
+  let crate::conpty::PtyIo {
+    reader,
+    writer,
+    initial_output,
+  } = crate::conpty::initialize(Box::new(reader), Box::new(writer))
+    .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+  Ok(LaunchedPty {
+    pty: TerminalPty {
+      master,
+      writer,
+      wsl_inspector,
+      workers: WindowsWorkers::default(),
+    },
+    reader,
+    child,
     initial_output,
   })
 }
@@ -2747,17 +2749,6 @@ fn build_command(
     builder.cwd(working_directory);
   }
   builder
-}
-
-#[cfg(windows)]
-fn read_pty(mut reader: Box<dyn Read + Send>, session: &Arc<Terminal>) {
-  let mut buffer = vec![0_u8; 16 * 1024];
-  loop {
-    match reader.read(&mut buffer) {
-      Ok(0) | Err(_) => return,
-      Ok(bytes_read) => session.append_output(&buffer[..bytes_read]),
-    }
-  }
 }
 
 #[cfg(unix)]

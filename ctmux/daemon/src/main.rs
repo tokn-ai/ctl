@@ -9,7 +9,7 @@ use std::time::Duration;
   about = "Persistent local terminal session daemon"
 )]
 #[cfg_attr(
-  any(target_os = "linux", target_os = "macos"),
+  any(target_os = "linux", target_os = "macos", windows),
   expect(
     clippy::struct_excessive_bools,
     reason = "clap parses independent command-line flags"
@@ -46,6 +46,14 @@ struct Arguments {
   #[arg(long, hide = true)]
   detach_from_terminal: bool,
 
+  #[cfg(windows)]
+  #[arg(long, hide = true, conflicts_with_all = ["component_info", "frame_statistics", "internal_handoff"])]
+  internal_pty_host: bool,
+
+  #[cfg(windows)]
+  #[arg(long, hide = true, conflicts_with_all = ["component_info", "frame_statistics"])]
+  internal_handoff: bool,
+
   #[cfg(any(target_os = "linux", target_os = "macos"))]
   #[arg(long, hide = true, conflicts_with = "frame_statistics", value_parser = clap::value_parser!(i32).range(3..))]
   internal_handoff_fd: Option<i32>,
@@ -71,18 +79,29 @@ fn main() {
     );
     return;
   }
-  let socket_path = arguments.socket.unwrap_or_else(ctmux_ipc::socket_path);
   if arguments.frame_statistics {
+    let socket_path = arguments.socket.unwrap_or_else(ctmux_ipc::socket_path);
     if let Err(error) = print_frame_statistics(&socket_path) {
       eprintln!("ctmuxd: {error}");
       std::process::exit(1);
     }
     return;
   }
+  serve(arguments);
+}
+
+fn serve(arguments: Arguments) {
   let _installation = ctl_core::installations::lease_current_executable().unwrap_or_else(|error| {
     eprintln!("ctmuxd: could not retain its installation: {error}");
     std::process::exit(1);
   });
+  #[cfg(windows)]
+  if arguments.internal_pty_host {
+    if ctmux_pty_host::serve().is_err() {
+      std::process::exit(1);
+    }
+    return;
+  }
   ctl_core::observability::initialize_daemon(
     ctl_core::observability::Component::Ctmuxd,
     arguments.detach_from_terminal,
@@ -113,7 +132,7 @@ fn main() {
   }
 
   let config = DaemonConfig {
-    socket_path,
+    socket_path: arguments.socket.unwrap_or_else(ctmux_ipc::socket_path),
     journal_capacity_bytes: arguments.journal_bytes,
     checkpoint_interval_bytes: arguments.checkpoint_bytes,
     startup_idle_timeout: Duration::from_secs(arguments.startup_idle_seconds),
@@ -139,6 +158,10 @@ fn main() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(fd) = arguments.internal_handoff_fd {
       return ctmuxd::run_inherited(fd).await;
+    }
+    #[cfg(windows)]
+    if arguments.internal_handoff {
+      return ctmuxd::run_inherited().await;
     }
     run_with_workspace(config).await
   });

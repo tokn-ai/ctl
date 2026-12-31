@@ -1,6 +1,8 @@
 # Daemon hotreload investigation
 
-Local ctmuxd supports same-PID executable replacement on macOS and Linux.
+Local ctmuxd supports executable replacement on macOS, Linux and Windows.
+Unix keeps the daemon PID. Windows transfers control to a new daemon PID
+while a small console host keeps the original pseudoconsoles alive.
 This document records the command, the implementation boundaries, and the
 experiments behind [Proposal 0018](proposals/0018-daemon-hotreload.md).
 
@@ -8,14 +10,16 @@ experiments behind [Proposal 0018](proposals/0018-daemon-hotreload.md).
 
 Run `ctlup hotreload ctmuxd` to activate the ctmuxd executable from the
 selected installed runtime. The command uses the default local ctmux endpoint.
-Use `ctlup hotreload ctmuxd --socket PATH` for a different endpoint, and add
+On Windows, use `ctlup hotreload ctmuxd --local-wsl` for the independent
+Local WSL endpoint. Use `--socket PATH` for a custom socket or pipe and add
 `--json` for a machine-readable receipt. The running daemon and the selected
 replacement must both support hotreload.
 
 The command verifies the selected executable against its installed manifest
 and pins the running daemon's PID, instance ID, and generation. On successful
-activation the replacement reports the same PID and instance ID, a new
-generation, and the verified build and digest for the reload ID. PTYs, shell
+activation the replacement reports the same instance ID, the next generation,
+and the verified build and digest for the reload ID. On Windows the receipt
+also links the old PID to the new one. PTYs, shell
 processes, panes, and logical attachments survive. Client transports reconnect
 using their attachment tokens and applied output cursors.
 
@@ -30,6 +34,56 @@ Hotreload preserves floating and detached panes. While a pane is pending
 busy. Restoring the pane or letting the 60-second window expire resolves
 this condition. A cold or cooperative restart ends the undo window. The
 workspace omits closed panes and the daemon keeps tickets only in memory.
+
+## Windows console ownership
+
+On first pane creation for an endpoint, `ctmuxd.exe` launches a private
+`--internal-pty-host` process from its own installation. The host owns each
+`HPCON` for its lifetime. It holds the original input, output and process
+handles. The daemon reads, writes and waits on its own
+[duplicated handles](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle).
+The host never reads or forwards terminal traffic. It has no public endpoint,
+session registry, terminal parser, history or attachment state.
+
+The private host protocol starts at version 1. Its anonymous control pipes
+carry a version handshake, create, resize and close. Create carries resolved
+launch settings and returns a slot with handle references. A successor can
+duplicate these resources without sending another create request. The host
+keeps its installation leased until the last controller closes the request
+pipe. Updating host code therefore takes effect on the next fresh endpoint
+start. A daemon started before host support cannot transfer its existing
+consoles. Let those sessions end before switching that endpoint to this model.
+
+Windows hotreload requires `ctmux_control` 1.2.5 (build 5) on both daemons.
+
+1. The current daemon verifies the selected executable, retains the installation
+   and pauses admission. It drains active mutations and disconnects clients.
+2. It interrupts blocked reads and waits for committed output boundaries.
+   Child exit processing and writes are fenced while it captures the registry,
+   compact terminal state, attachment leases and reconnect deadlines. A WSL
+   pane keeps the same working-directory observer through a duplicated file.
+3. The replacement validates the private checkpoint and duplicates host
+   control, terminal and process handles. It stages readers and waiters
+   without consuming output or sending terminal input. Input and output
+   stay in the kernel pipes during the pause, subject to normal backpressure.
+4. The replacement creates additional [owner-only pipe instances](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+   on its own runtime. The old daemon retains both original listeners, so
+   other launchers cannot take either name. A failed stage or bind disposes
+   of the candidate and resumes the old owner with its original listeners.
+5. After the candidate confirms both binds, the old process sends one commit
+   byte and exits. Only then can the replacement start terminal I/O and
+   accept clients. A post-commit failure cannot roll back to a second reader.
+
+Run `cargo test -p ctmuxd --test windows_hotreload` on Windows to exercise
+rollback, two reloads, older client negotiation, a second shell and host
+shutdown. The test uses a private workspace and a Windows Job Object.
+Add `-- --wsl` to use a default WSL distribution with `/bin/sh` and verify
+working-directory changes. On test volumes without SQLite file locking,
+pass `--no-workspace` after the `--` separator to test the in-memory path.
+
+Applications embedding `ctmuxd::run` keep their consoles in-process on
+Windows and advertise hotreload as unavailable. This keeps the daemon from
+relaunching or replacing an embedding application.
 
 ## Recover sessions on startup
 
@@ -143,8 +197,8 @@ new-code updater is needed; an assumed 15-second startup margin is insufficient.
 
 Ctmuxd's [cooperative restart](../ctmux/daemon/src/server.rs) calls `kill()` on
 every terminal and clears managed-task associations. Its [session runtime](../ctmux/daemon/src/session.rs)
-directly owns PTY masters, writers, child termination handles, reader/waiter
-threads, and memory-only terminal/attachment state.
+owns the reader and waiter threads, direct I/O handles, terminal state and
+attachments. Windows delegates pseudoconsole ownership to the private host.
 
 ## Why descriptor handoff alone is insufficient
 
@@ -339,13 +393,11 @@ macOS/Linux exec is the first feasibility target. New macOS code must satisfy
 the normal [Keychain signing/access rules](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains);
 keeping the PID is not an entitlement bypass.
 
-Windows remains unsupported for the selected full-replacement guarantee.
-[DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
-does not establish an HPCON transfer contract. Microsoft's implementation has
-private [ConPTY packing machinery](https://github.com/microsoft/terminal/blob/main/src/winconpty/winconpty.cpp),
-but that is not a public supported export/import API. [ClosePseudoConsole](https://learn.microsoft.com/en-us/windows/console/closepseudoconsole)
-sends close events to attached applications. Passing pipes or copying opaque
-representations is not evidence that full takeover is safe.
+Windows uses [a separate console host](#windows-console-ownership).
+`HPCON` stays in the creating process. Only the daemon is replaced during a
+reload. [ClosePseudoConsole](https://learn.microsoft.com/en-us/windows/console/closepseudoconsole)
+can terminate attached applications, so a staged replacement may release its
+duplicates but cannot close a console before commit.
 
 ## Proof gates and implementation order
 

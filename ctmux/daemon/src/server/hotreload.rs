@@ -1,19 +1,26 @@
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-use super::{ConnectionTracker, DaemonConfig, DaemonEndpoints, RestartCoordinator, SessionManager};
+use super::SessionManager;
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+use super::{ConnectionTracker, DaemonConfig, DaemonEndpoints, RestartCoordinator};
 use ctmux_ipc::{HotreloadOutcome, HotreloadRequest, HotreloadStatus, Stream};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::mpsc;
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod activation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod unix;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) use unix::activate;
+#[cfg(windows)]
+pub(super) mod windows;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) use activation::activate;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use unix::run_inherited;
+#[cfg(windows)]
+pub use windows::run_inherited;
 
 pub(super) struct Job {
   #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
+    not(any(target_os = "linux", target_os = "macos", windows)),
     allow(dead_code, reason = "unsupported owners do not accept activation")
   )]
   pub(super) request: HotreloadRequest,
@@ -28,16 +35,19 @@ pub(super) struct Control {
 
 impl Control {
   pub(super) fn channel(
-    instance_id: &str,
+    sessions: &SessionManager,
     restored: Option<(u64, HotreloadOutcome)>,
   ) -> (Self, mpsc::Receiver<Job>) {
     let (generation, last_outcome) = restored
       .map(|(generation, outcome)| (generation, Some(outcome)))
       .unwrap_or_default();
     let status = HotreloadStatus {
+      #[cfg(windows)]
+      supported: sessions.supports_windows_handoff(),
+      #[cfg(not(windows))]
       supported: cfg!(any(target_os = "linux", target_os = "macos")),
       pid: std::process::id(),
-      instance_id: instance_id.into(),
+      instance_id: sessions.instance_id().into(),
       generation,
       last_outcome,
       recovery_allowed: false,
@@ -76,7 +86,7 @@ impl Control {
         .is_some_and(|outcome| outcome.reload_id == reload)
   }
 
-  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  #[cfg(any(target_os = "linux", target_os = "macos", windows))]
   fn set_recovery_allowed(&self, allowed: bool) {
     self
       .status
@@ -85,7 +95,7 @@ impl Control {
       .recovery_allowed = allowed;
   }
 
-  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  #[cfg(any(target_os = "linux", target_os = "macos", windows))]
   fn record_failure(&self, reload_id: String, message: String, recovery_allowed: bool) {
     use ctmux_ipc::HotreloadResult;
     let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
@@ -97,7 +107,7 @@ impl Control {
   }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(super) async fn activate(
   Job { mut stream, .. }: Job,
   _control: &Control,

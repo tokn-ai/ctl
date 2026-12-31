@@ -1836,6 +1836,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctmux-pty-host"
+version = "0.2.0"
+dependencies = [
+ "interprocess",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ctmux-tui"
 version = "0.2.0"
 dependencies = [
@@ -1873,6 +1885,7 @@ dependencies = [
  "ctmux-ipc",
  "ctmux-process-info",
  "ctmux-proto",
+ "ctmux-pty-host",
  "filedescriptor",
  "hex",
  "nix 0.32.0",

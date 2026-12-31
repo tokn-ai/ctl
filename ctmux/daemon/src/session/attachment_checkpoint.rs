@@ -1,6 +1,7 @@
 use super::{AttachmentRecord, Terminal, lock, presence::AttachmentPeer};
 use crate::server::MAX_ATTACHMENT_LIVENESS_TIMEOUT;
 use ctmux_proto::{BorrowTimeout, LeaseKind};
+#[cfg(unix)]
 use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -252,6 +253,14 @@ fn valid_peer(peer: &AttachmentPeer) -> bool {
   }
 }
 
+#[cfg(windows)]
+fn monotonic_ns() -> Result<u64, AttachmentCheckpointError> {
+  ctmux_pty_host::uptime_ms()
+    .checked_mul(1_000_000)
+    .ok_or(AttachmentCheckpointError::Clock)
+}
+
+#[cfg(unix)]
 fn monotonic_ns() -> Result<u64, AttachmentCheckpointError> {
   // Match Instant so sleep across exec counts the same as in one process.
   #[cfg(target_os = "macos")]

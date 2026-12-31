@@ -14,15 +14,22 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 
+#[cfg(windows)]
+const HANDOFF_CONTRACT: ctl_core::protocol::ProtocolVersion = crate::LOCAL_CONTROL_CONTRACT_V1_2_5;
+#[cfg(not(windows))]
+const HANDOFF_CONTRACT: ctl_core::protocol::ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_2;
+
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_INTERVAL: Duration = Duration::from_millis(50);
 
-/// A reload observed on the original daemon PID and logical instance.
+/// A verified reload of the same logical daemon instance.
 #[derive(Debug, Clone, Serialize)]
 pub struct HotreloadReceipt {
   pub reload_id: String,
   pub pid: u32,
+  #[cfg(windows)]
+  pub previous_pid: u32,
   pub instance_id: String,
   pub previous_generation: u64,
   pub generation: u64,
@@ -82,14 +89,14 @@ impl Client {
   ) -> Result<PreparedHotreload, LifecycleError> {
     let control = control_socket_path(&self.socket).map_err(control_failure)?;
     let owner = query(&control).await?;
-    if !owner.status.supported {
+    if !owner.status.supported || owner.running.control_protocol_version < Some(HANDOFF_CONTRACT) {
       return Err(unsupported());
     }
     let replacement = PreparedExecutable::prepare(
       executable,
       &[
         ("ctmux", ctmux_proto::SUPPORTED_PROTOCOL_VERSIONS),
-        ("ctmux_control", &[LOCAL_CONTROL_CONTRACT_V1_1_2]),
+        ("ctmux_control", &[HANDOFF_CONTRACT]),
       ],
     )
     .await
@@ -102,6 +109,9 @@ impl Client {
     let (stream, armed_owner) = timeout(QUERY_TIMEOUT, connect_owner(&control))
       .await
       .map_err(|_| control_failure("ctmuxd did not answer the hotreload handshake"))??;
+    if armed_owner.control_protocol_version < Some(HANDOFF_CONTRACT) {
+      return Err(unsupported());
+    }
     let recovery_capable = owner.running.supports_recovery_restart()
       && armed_owner.supports_recovery_restart()
       && advertises_recovery_restart(&replacement.info.protocols);
@@ -366,14 +376,18 @@ fn confirm(
   replacement: &PreparedExecutable,
 ) -> Result<Option<HotreloadReceipt>, LifecycleError> {
   let status = owner.status;
-  if status.pid != request.expected_pid || status.instance_id != request.expected_instance {
+  let original = status.pid == request.expected_pid;
+  if status.instance_id != request.expected_instance
+    || (!original
+      && (!cfg!(windows) || owner.running.control_protocol_version < Some(HANDOFF_CONTRACT)))
+  {
     return Err(unconfirmed(request, "the daemon owner changed"));
   }
   let Some(outcome) = status
     .last_outcome
     .filter(|outcome| outcome.reload_id == request.reload_id)
   else {
-    if status.generation == request.expected_generation {
+    if original && status.generation == request.expected_generation {
       return Ok(None);
     }
     return Err(unconfirmed(
@@ -382,18 +396,30 @@ fn confirm(
     ));
   };
   match outcome.result {
+    HotreloadResult::Failed { .. } if !original => {
+      Err(unconfirmed(request, "the failing daemon owner changed"))
+    }
     HotreloadResult::Failed { message } => Err(LifecycleError::new(
       "ctmuxd_hotreload_failed",
       format!("ctmuxd hotreload {} failed: {message}", request.reload_id),
     )),
-    HotreloadResult::Applied { sha256 }
-      if status.generation == generation
-        && sha256 == request.sha256
-        && replacement.matches(&owner.component) =>
+    HotreloadResult::Applied {
+      sha256,
+      previous_pid,
+    } if valid_successor(
+      request.expected_pid,
+      status.pid,
+      previous_pid,
+      cfg!(windows),
+    ) && status.generation == generation
+      && sha256 == request.sha256
+      && replacement.matches(&owner.component) =>
     {
       Ok(Some(HotreloadReceipt {
         reload_id: outcome.reload_id,
         pid: status.pid,
+        #[cfg(windows)]
+        previous_pid: request.expected_pid,
         instance_id: status.instance_id,
         previous_generation: request.expected_generation,
         generation,
@@ -406,6 +432,25 @@ fn confirm(
       "ctmuxd reported a different generation, executable digest, or build",
     )),
   }
+}
+
+fn valid_successor(expected: u32, observed: u32, previous: Option<u32>, windows: bool) -> bool {
+  if windows {
+    observed != 0 && observed != expected && previous == Some(expected)
+  } else {
+    observed == expected && previous.is_none()
+  }
+}
+
+#[test]
+fn successor_must_prove_the_negotiated_pid_transition() {
+  assert!(valid_successor(10, 10, None, false));
+  assert!(!valid_successor(10, 20, Some(10), false));
+  assert!(valid_successor(10, 20, Some(10), true));
+  assert!(!valid_successor(10, 10, Some(10), true));
+  assert!(!valid_successor(10, 20, Some(11), true));
+  assert!(!valid_successor(10, 20, None, true));
+  assert!(!valid_successor(10, 0, Some(10), true));
 }
 
 fn unconfirmed(request: &HotreloadRequest, message: &str) -> LifecycleError {

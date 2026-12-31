@@ -72,7 +72,6 @@ impl InputLeases {
     }
   }
 
-  #[cfg(unix)]
   pub(super) fn restore_revision(&mut self, revision: u64) {
     self.revision = revision;
     self.serial = self.serial.max(revision);

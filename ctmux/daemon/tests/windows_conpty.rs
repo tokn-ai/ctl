@@ -1,11 +1,15 @@
 #![cfg(windows)]
 
+#[path = "support/windows.rs"]
+mod windows;
+use windows::message;
+
 use ctmux_ipc::{
   Stream, connect_existing_daemon, control_socket_path, request_local_daemon_restart,
 };
 use ctmux_proto::{
-  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, PROTOCOL_VERSION, ServerMessage,
-  TerminalSize, history_page_bytes, read_server_frame, write_frame,
+  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ServerMessage, TerminalSize,
+  write_frame,
 };
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -128,64 +132,6 @@ fn size() -> TerminalSize {
     rows: 24,
     pixel_width: 0,
     pixel_height: 0,
-  }
-}
-async fn message(stream: &mut Stream) -> ServerMessage {
-  loop {
-    let message = timeout(
-      Duration::from_secs(15),
-      read_server_frame(stream, PROTOCOL_VERSION),
-    )
-    .await
-    .expect("protocol timed out")
-    .unwrap()
-    .expect("unexpected EOF");
-    assert!(
-      !matches!(message, ServerMessage::Error { .. }),
-      "{message:?}"
-    );
-    match &message {
-      ServerMessage::Attached {
-        history_manifest: Some(manifest),
-        ..
-      }
-      | ServerMessage::Checkpoint {
-        history_manifest: Some(manifest),
-        ..
-      } if manifest.total_bytes > 0 => {
-        write_frame(
-          stream,
-          &ClientMessage::HistoryRequest {
-            snapshot_id: manifest.snapshot_id.clone(),
-            offset: 0,
-            max_bytes: history_page_bytes(PROTOCOL_VERSION) as u64,
-          },
-        )
-        .await
-        .unwrap();
-      }
-      ServerMessage::HistoryPage {
-        snapshot_id,
-        next_offset,
-        ..
-      } => {
-        if let Some(offset) = next_offset {
-          write_frame(
-            stream,
-            &ClientMessage::HistoryRequest {
-              snapshot_id: snapshot_id.clone(),
-              offset: *offset,
-              max_bytes: history_page_bytes(PROTOCOL_VERSION) as u64,
-            },
-          )
-          .await
-          .unwrap();
-        }
-        continue;
-      }
-      _ => {}
-    }
-    return message;
   }
 }
 async fn attached(stream: &mut Stream) -> String {

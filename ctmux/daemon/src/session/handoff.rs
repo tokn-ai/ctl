@@ -2,6 +2,11 @@
 //! and drained the existing connections before staging, and has verified the
 //! source image and descriptor set before importing during startup.
 
+pub(crate) use super::transfer::MAX_CHECKPOINT_BYTES;
+use super::transfer::{
+  BoundedWriter, MAX_TERMINAL_BYTES, checkpoint_timeout, invalid, pane_limits, read_section,
+  try_lock, write_section,
+};
 use super::{
   NewTerminal, SessionLifecycle, SessionManager, ShellReportTarget, Terminal, TerminalPty,
   TerminalState, UnixChild, UnixPty, UnixReader, UnixWorkers, attach_shell_report_target,
@@ -18,11 +23,9 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
-const MAX_TERMINAL_BYTES: usize = 64 * 1024 * 1024;
 const COMPACT_MAGIC: &[u8] = b"ctmuxd handoff 2\n";
 
 #[derive(Clone, Copy)]
@@ -222,13 +225,6 @@ impl SessionManager {
       io::empty().take(1),
     )
   }
-}
-
-fn checkpoint_timeout() -> io::Error {
-  io::Error::new(
-    io::ErrorKind::TimedOut,
-    "ctmuxd handoff checkpoint exceeded its deadline",
-  )
 }
 
 impl StagedHandoff {
@@ -492,14 +488,6 @@ impl SavedPane {
   }
 }
 
-fn pane_limits(max_encoded_bytes: usize, max_journal_bytes: usize) -> CheckpointLimits {
-  CheckpointLimits {
-    max_encoded_bytes,
-    max_journal_bytes,
-    vt: avt::StateLimits::default(),
-  }
-}
-
 fn stage_legacy_terminal(
   state: &TerminalState,
   limits: CheckpointLimits,
@@ -511,27 +499,6 @@ fn stage_legacy_terminal(
   TerminalState::decode_runtime_checkpoint(&bytes, limits).map_err(io::Error::other)?;
   RawValue::from_string(String::from_utf8(bytes).map_err(io::Error::other)?)
     .map_err(io::Error::other)
-}
-
-fn read_section(mut reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
-  let mut header = [0; 4];
-  reader.read_exact(&mut header)?;
-  let size = u32::from_be_bytes(header) as usize;
-  if !(1..=limit).contains(&size) {
-    return Err(invalid("invalid daemon handoff section length"));
-  }
-  let mut section = Vec::new();
-  reader.take(size as u64).read_to_end(&mut section)?;
-  if section.len() != size {
-    return Err(invalid("truncated daemon handoff section"));
-  }
-  Ok(section)
-}
-
-fn write_section(mut writer: impl Write, bytes: &[u8]) -> io::Result<()> {
-  let size = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-  writer.write_all(&size.to_be_bytes())?;
-  writer.write_all(bytes)
 }
 
 impl PreparedPane {
@@ -581,39 +548,6 @@ impl PreparedPane {
       inspector: self.inspector,
       report_target,
     })
-  }
-}
-
-fn try_lock<T>(mutex: &Mutex<T>) -> io::Result<MutexGuard<'_, T>> {
-  mutex.try_lock().map_err(|_| {
-    io::Error::new(
-      io::ErrorKind::WouldBlock,
-      "terminal mutation is still active",
-    )
-  })
-}
-
-fn invalid(message: &'static str) -> io::Error {
-  io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-struct BoundedWriter<W> {
-  writer: W,
-  remaining: usize,
-}
-
-impl<W: Write> Write for BoundedWriter<W> {
-  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-    if bytes.len() > self.remaining {
-      return Err(invalid("daemon checkpoint byte limit exceeded"));
-    }
-    let written = self.writer.write(bytes)?;
-    self.remaining -= written;
-    Ok(written)
-  }
-
-  fn flush(&mut self) -> io::Result<()> {
-    self.writer.flush()
   }
 }
 

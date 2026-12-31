@@ -10,6 +10,8 @@ pub(super) async fn run(home: &Path, arguments: HotreloadArguments) -> io::Resul
   let HotreloadArguments {
     component: HotreloadComponent::Ctmuxd,
     socket,
+    #[cfg(windows)]
+    local_wsl,
     json,
   } = arguments;
   let installations = Installations::new(home);
@@ -25,12 +27,22 @@ pub(super) async fn run(home: &Path, arguments: HotreloadArguments) -> io::Resul
     .components
     .get("ctmuxd")
     .ok_or_else(|| io::Error::other("the selected runtime omits ctmuxd metadata"))?;
+  let filename = executable
+    .file_name()
+    .and_then(std::ffi::OsStr::to_str)
+    .ok_or_else(|| io::Error::other("invalid ctmuxd executable name"))?;
   let file = bundle
     .manifest
     .files
-    .get("ctmuxd")
+    .get(filename)
     .filter(|file| file.executable)
     .ok_or_else(|| io::Error::other("the selected runtime omits the ctmuxd executable"))?;
+  #[cfg(windows)]
+  let socket = if local_wsl {
+    Some(ctmux_ipc::wsl_socket_path())
+  } else {
+    socket
+  };
   let client = Client::new(socket.unwrap_or_else(ctmux_ipc::socket_path));
   let prepared = client
     .prepare_hotreload(executable, component, &file.sha256)

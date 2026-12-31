@@ -53,6 +53,7 @@ func startNode(t *testing.T, p profile) *node {
 
 func TestPrivateNode(t *testing.T) {
 	control := controlServer(t)
+	control.RequireAuthKey = "test-key"
 	n := startNode(t, profile{ControlURL: control.HTTPTestServer.URL, Hostname: "vpnd", AuthKey: "test-key"})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

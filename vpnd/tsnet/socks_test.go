@@ -238,7 +238,7 @@ func TestSOCKS(t *testing.T) {
 	p.Hostname = "vpnd"
 	p.StateFile = filepath.Join(t.TempDir(), "vpnd.state")
 	var firstIP netip.Addr
-	t.Run("peers", func(t *testing.T) {
+	if !t.Run("peers", func(t *testing.T) {
 		t.Setenv("TS_DEBUG_ALWAYS_USE_DERP", "false")
 		proxy := launch(t, p)
 		socks(t, proxy, 1, "localhost", 8081, 4)
@@ -255,7 +255,9 @@ func TestSOCKS(t *testing.T) {
 		} else {
 			t.Log("direct path unavailable on this runner")
 		}
-	})
+	}) {
+		return // No saved identity to resume when the first launch failed.
+	}
 	t.Run("resume_with_routes_over_derp", func(t *testing.T) {
 		// Disable the daemon's direct UDP sockets so this transfer can
 		// only succeed through the local DERP fixture.
@@ -277,12 +279,25 @@ func TestHeadlessLogin(t *testing.T) {
 	if os.Getenv("VPND_TEST_BINARY") == "" {
 		t.Skip("run through cargo test -p vpnd --test tailscale")
 	}
-	control := controlServer(t)
-	control.RequireAuth = true
-	cfg, err := json.Marshal(map[string]string{
-		"provider":    "tailscale",
-		"control_url": control.HTTPTestServer.URL,
+	t.Run("interactive_login_required", func(t *testing.T) {
+		control := controlServer(t)
+		control.RequireAuth = true
+		checkLoginFailure(t, control.HTTPTestServer.URL, "", "sign-in required")
 	})
+	t.Run("rejected_auth_key", func(t *testing.T) {
+		control := controlServer(t)
+		control.RequireAuthKey = "valid-test-key"
+		checkLoginFailure(t, control.HTTPTestServer.URL, "rejected-test-key", "credentials")
+	})
+}
+
+func checkLoginFailure(t *testing.T, controlURL, authKey, hint string) {
+	t.Helper()
+	input := map[string]string{"provider": "tailscale", "control_url": controlURL}
+	if authKey != "" {
+		input["auth_key"] = authKey
+	}
+	cfg, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +312,8 @@ func TestHeadlessLogin(t *testing.T) {
 	if err == nil || ctx.Err() != nil || len(output) != 0 {
 		t.Fatalf("expected a prompt failure without a SOCKS endpoint, got %v", err)
 	}
-	if !strings.Contains(diagnostic.String(), "sign-in required") || strings.Contains(diagnostic.String(), "/auth/") {
-		t.Fatal("expected a sign-in message without the private login URL")
+	msg := diagnostic.String()
+	if !strings.Contains(msg, hint) || strings.Contains(msg, "/auth/") || (authKey != "" && strings.Contains(msg, authKey)) {
+		t.Fatal("expected a login diagnostic without the private URL or auth key")
 	}
 }

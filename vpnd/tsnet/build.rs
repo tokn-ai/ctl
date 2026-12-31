@@ -59,11 +59,15 @@ fn main() {
     "could not compile the embedded tsnet library"
   );
   if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-    // Go uses the MinGW constructor section. MSVC's CRT runs initializers
-    // in .CRT$XCU instead. Without this the first call waits forever.
+    // Match the name and read-only flags of MSVC's CRT initializers.
+    // Otherwise link.exe places Go's writable .ctors outside __xc_a..__xc_z
+    // and the first cgo call waits forever for runtime initialization.
     println!("cargo:rerun-if-env-changed=OBJCOPY");
     let converted = Command::new(env::var_os("OBJCOPY").unwrap_or_else(|| "objcopy".into()))
-      .args(["--rename-section", ".ctors=.CRT$XCU"])
+      .args([
+        "--rename-section",
+        ".ctors=.CRT$XCU,alloc,load,readonly,data,contents",
+      ])
       .arg(archive)
       .arg(out.join("vpnd_tsnet.lib"))
       .status()

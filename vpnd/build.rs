@@ -13,6 +13,10 @@ fn main() {
     && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
     && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
   {
+    // MinGW must see libuuid after the optimized OpenVPN Core objects
+    // that reference GUID_DEVCLASS_NET. rustc-link-lib places it first.
+    println!("cargo:rustc-link-arg=-luuid");
+
     // OpenVPN's C++ code needs GCC's emulated TLS. Resolve its pthread
     // references with OpenVPN's winpthread import library before Rust's
     // late libpthread.a can pull in a second copy of the same functions.

@@ -1,13 +1,14 @@
 import type { AdvanceEvent, TerminalHistoryRow, TerminalSize } from "../../lib/types";
-import type { WindowCoverage } from "./HistoryWindow";
+import { MAX_HISTORY_ROWS, type WindowCoverage } from "./HistoryWindow";
+import type { HistoryAnchor } from "./historyBuffer";
 import { historyRowAnsi } from "./historyStyle";
 
-const HISTORY_BATCH_BYTES = 16 * 1024;
+const HISTORY_BATCH_BYTES = 64 * 1024;
 // Leave room for UTF-8 expansion. writeStage still caps each parser write in bytes.
-const HISTORY_BATCH_CHARS = 12 * 1024;
+const HISTORY_BATCH_CHARS = 60 * 1024;
+const HISTORY_FORMAT_MS = 4;
 const RECENT_HISTORY_BYTES = 16 * 1024;
 const MAX_REPLAY_BYTES = 1024 * 1024;
-const MAX_HISTORY_ROWS = 10_000;
 const encoder = new TextEncoder();
 const home = encoder.encode("\u001b[0m\u001b[H");
 // CAN cancels a partial escape sequence and flushes any partial UTF-8 before
@@ -43,10 +44,11 @@ export interface ProposedDimensions {
 }
 
 export interface TerminalAdapter {
+  prepareDisplay?(): void;
   refresh?(): void;
   copyLines?(): string[];
   copyPrimaryRows?(): TerminalHistoryRow[];
-  copyHistoryPrefix?(suffix: number, available: number): TerminalHistoryRow[];
+  anchorHistory?(suffix: number, available: number): HistoryAnchor | undefined;
   historyBytes?(): number;
   activate?(scrollback_offset?: number, aligned?: boolean): void;
   viewportOffset?(): number;
@@ -78,7 +80,8 @@ export interface HistoryPresentation {
 
 export type HistoryReady = Pick<HistoryPresentation, "snapshot_id" | "rows">;
 type HistoryBase = Omit<HistoryPresentation, "rows"> & {
-  prefix?: TerminalHistoryRow[];
+  anchor?: HistoryAnchor;
+  empty: boolean;
 };
 
 export type HistoryCoverage =
@@ -89,6 +92,7 @@ interface HistoryStage {
   adapter: TerminalAdapter;
   generation: number;
   cancelled: boolean;
+  valid?: () => boolean;
   preview_rows?: TerminalHistoryRow[];
 }
 
@@ -207,11 +211,7 @@ export class TerminalPresenter {
       const matches = snapshot_id !== null && coverage?.generation !== undefined &&
         !replaced && this.historyGeneration === coverage.generation && this.sequence !== null;
       this.alignedHistory &&= matches && next === this.sequence && sameGeometry(terminalSize, this.terminalSize);
-      // Locally scrolled rows can already reach farther back than a
-      // routine refresh. Take only the disjoint prefix at this exact base.
       const deferred = coverage && "deferred_rows" in coverage ? Number(coverage.deferred_rows) : 0;
-      const prefix = this.alignedHistory && deferred > 0
-        ? this.adapter.copyHistoryPrefix?.(Number(coverage?.total_rows), deferred) : undefined;
       const retain = matches && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
       const viewport_offset = replaced ? 0 : this.viewportOffset(previous);
       // With a bottom-aligned cursor xterm moves lines between the grid and
@@ -227,7 +227,9 @@ export class TerminalPresenter {
       this.checkpointSequence = this.sequence;
       // Keep the decoded base exactly once until its verified rows are installed.
       this.historyBase = snapshot_id !== null && generation === this.generation ? {
-        snapshot_id, sequence, terminal_size: terminalSize, payload, input_prefix: inputPrefix, prefix,
+        snapshot_id, sequence, terminal_size: terminalSize, payload, input_prefix: inputPrefix,
+        empty: coverage?.total_rows === "0" && historyLines.length === 0,
+        anchor: this.alignedHistory ? this.adapter.anchorHistory?.(Number(coverage?.total_rows), deferred) : undefined,
         scrollback_limit: coverage && "scrollback_limit" in coverage && coverage.scrollback_limit !== undefined
           ? coverage.scrollback_limit : String(MAX_HISTORY_ROWS),
       } : null;
@@ -262,7 +264,7 @@ export class TerminalPresenter {
         this.inlineHistory = this.startHistory({
           terminal_size: terminalSize, rows, payload, input_prefix: inputPrefix, sequence,
           snapshot_id: "", scrollback_limit: String(MAX_HISTORY_ROWS),
-        }, disk_preview).catch(() => false);
+        }, { preview: disk_preview }).catch(() => false);
       }
     });
   }
@@ -272,10 +274,49 @@ export class TerminalPresenter {
     return this.inlineHistory;
   }
 
-  syncHistory({ snapshot_id, rows }: HistoryReady): Promise<boolean> {
+  /** A disk read may finish after a reconnect, resize or newer output.
+   * Build against the displayed checkpoint only and leave its cursor alone. */
+  expandCache(
+    snapshot: Omit<HistoryPresentation, "snapshot_id" | "scrollback_limit">,
+    generation: string | undefined,
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (this.disposed || this.historyBase || this.stage || this.historyGeneration !== generation ||
+      this.sequence !== BigInt(snapshot.sequence) || !sameGeometry(snapshot.terminal_size, this.terminalSize) ||
+      this.adapter.scrollbackDepth?.() == null) return Promise.resolve(false);
+    this.checkpointSequence = this.sequence;
+    return this.startHistory({ ...snapshot, snapshot_id: "", scrollback_limit: String(MAX_HISTORY_ROWS) }, { valid: current });
+  }
+
+  async syncHistory({ snapshot_id, rows }: HistoryReady): Promise<boolean> {
     const base = this.historyBase;
-    if (!base || base.snapshot_id !== snapshot_id) return Promise.resolve(false);
-    return this.startHistory({ ...base, rows: base.prefix?.length ? [...base.prefix, ...rows] : rows });
+    if (!base || base.snapshot_id !== snapshot_id) return false;
+    const anchor = base.anchor;
+    if (!anchor && !base.empty) return this.startHistory({ ...base, rows });
+    let result: boolean | Promise<boolean> = false;
+    // Observe a stable buffer after any in-flight write. A match already
+    // includes all advances and their parser state. Never replay them twice.
+    await this.enqueue(() => {
+      if (this.historyBase !== base || this.stage) return;
+      let matches;
+      try {
+        matches = base.empty ? !rows.length : anchor?.matches(rows, Number(base.scrollback_limit));
+      } catch {
+        // A malformed style must fail just as it would in the staged parser.
+        return;
+      }
+      if (matches) {
+        this.alignedHistory = true;
+        this.previewPosition = null;
+        this.releaseBase();
+        result = true;
+        return;
+      }
+      const prefix = anchor?.prefix();
+      // A rebuild publishes through a later barrier, so do not await it here.
+      result = this.startHistory({ ...base, rows: prefix?.length ? [...prefix, ...rows] : rows });
+    });
+    return result;
   }
 
   /** Honor explicit navigation even when the preview has no rows to scroll. */
@@ -301,10 +342,16 @@ export class TerminalPresenter {
     this.stage = null;
     this.inlineHistory = null;
     this.previewPosition = null;
+    if (this.historyBase) this.alignedHistory = false;
+    this.releaseBase();
+    this.checkpointSequence = this.sequence;
+  }
+
+  private releaseBase(): void {
+    this.historyBase?.anchor?.dispose();
     this.historyBase = null;
     this.replay = new Uint8Array();
     this.replayBytes = 0;
-    this.checkpointSequence = this.sequence;
   }
 
   recreate(terminalSize: TerminalSize): Promise<void> {
@@ -392,7 +439,8 @@ export class TerminalPresenter {
   }
 
   private currentStage(stage: HistoryStage): boolean {
-    return !this.disposed && !stage.cancelled && this.stage === stage && stage.generation === this.generation;
+    return !this.disposed && !stage.cancelled && this.stage === stage && stage.generation === this.generation &&
+      (!stage.valid || stage.valid());
   }
 
   private viewportOffset(preview: PreviewPosition | null): number {
@@ -405,7 +453,10 @@ export class TerminalPresenter {
     return depth + preview.clipped_rows;
   }
 
-  private async startHistory(snapshot: HistoryPresentation, preview = false): Promise<boolean> {
+  private async startHistory(
+    snapshot: HistoryPresentation,
+    { preview = false, valid }: { preview?: boolean; valid?: () => boolean } = {},
+  ): Promise<boolean> {
     const sequence = BigInt(snapshot.sequence);
     if (this.disposed || sequence !== this.checkpointSequence ||
       !sameGeometry(snapshot.terminal_size, this.terminalSize)) return false;
@@ -415,7 +466,7 @@ export class TerminalPresenter {
     const scrollback_limit = Math.min(MAX_HISTORY_ROWS, requested_limit);
     const options = { background: true, scrollback_limit };
     const stage: HistoryStage = {
-      adapter: this.factory(snapshot.terminal_size, options), generation: this.generation, cancelled: false,
+      adapter: this.factory(snapshot.terminal_size, options), generation: this.generation, cancelled: false, valid,
       preview_rows: preview ? snapshot.rows : undefined,
     };
     this.stage = stage;
@@ -430,12 +481,18 @@ export class TerminalPresenter {
       stage.adapter = this.factory(snapshot.terminal_size, options);
       const rows = [...(scrollback_limit ? snapshot.rows.slice(-scrollback_limit) : []), ...primary];
       let batch = "";
+      let deadline = performance.now() + HISTORY_FORMAT_MS;
       for (let index = 0; index < rows.length; index += 1) {
+        // xterm can parse saved lines without a display. Open it before the
+        // final grid write so the viewport has settled when we restore review.
+        if (index === rows.length - primary.length) stage.adapter.prepareDisplay?.();
         const row = rows[index];
         batch += historyRowAnsi(row) + (index + 1 < rows.length && !row.wrapped ? "\r\n" : "");
-        if (batch.length >= HISTORY_BATCH_CHARS || index + 1 === rows.length) {
+        if (batch.length >= HISTORY_BATCH_CHARS || index + 1 === rows.length ||
+          (index % 32 === 31 && performance.now() >= deadline)) {
           await this.writeStage(stage, encoder.encode(batch));
           batch = "";
+          deadline = performance.now() + HISTORY_FORMAT_MS;
         }
       }
       await this.writeStage(stage, home);
@@ -467,11 +524,7 @@ export class TerminalPresenter {
           this.stage = null;
           // A preview staged after attach still owes the live snapshot
           // every byte received since its checkpoint.
-          if (!preview || this.historyBase === null) {
-            this.historyBase = null;
-            this.replay = new Uint8Array();
-            this.replayBytes = 0;
-          }
+          if (!preview || this.historyBase === null) this.releaseBase();
           committed = true;
           previous.dispose();
         });
@@ -484,7 +537,10 @@ export class TerminalPresenter {
       return false;
     } finally {
       if (!committed) stage.adapter.dispose();
-      if (this.stage === stage) this.stage = null;
+      if (this.stage === stage) {
+        this.stage = null;
+        if (this.historyBase === null) this.releaseBase();
+      }
     }
   }
 

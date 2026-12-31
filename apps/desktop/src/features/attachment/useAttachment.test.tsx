@@ -51,6 +51,7 @@ vi.mock("@xterm/xterm", async () => {
         const dispose = vi.fn(() => terminal.dispose());
         let input: HTMLTextAreaElement | null = null;
         return {
+          get _core() { return (terminal as unknown as { _core: unknown })._core; },
           get options() { return terminal.options; },
           get buffer() { return terminal.buffer; },
           get modes() { return terminal.modes; },
@@ -451,6 +452,37 @@ describe("on-demand scrollback", () => {
     expect(buffer.baseY).toBe(257);
     expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
     expect(renderer.historyDepth()).toBe(256);
+  });
+
+  it("recovers a short buffer via a full checkpoint on a cursor-only reconnect to an older daemon", async () => {
+    const open = api.openAttachment.getMockImplementation()!;
+    for (const history_windows of [true, false]) {
+      api.openAttachment.mockImplementationOnce(async (...args) => {
+        const response = await open(...args);
+        return { ...response, attached: { ...response.attached, history_windows } };
+      });
+    }
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const firstPage = page(result.current.state.attachment_id!, 64);
+    await emit(firstPage.event);
+    await emit(firstPage.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(visibleTerminal().terminal.options.scrollback).toBe(256);
+    await emit({ event_type: "attachment_exited", attachment_id: firstPage.event.attachment_id,
+      reason: "connection_closed", next_sequence: "0", received_sequence: "0", exit_code: null });
+    await act(async () => { await result.current.reconnect(); });
+    expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBe("0");
+    const id = result.current.state.attachment_id!;
+    visibleTerminal().terminal.scrollToLine(0);
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledExactlyOnceWith({ attachment_id: id });
+    const full = page(id, 600);
+    full.event.history_manifest!.deferred_rows = "0";
+    await emit(full.event);
+    await emit(full.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(visibleTerminal().terminal.options.scrollback).toBe(10000);
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(600);
   });
 
   it("reopens at the requested depth if the connection closes before its checkpoint", async () => {
@@ -3417,6 +3449,79 @@ describe("opened session cache", () => {
 
 describe("durable terminal previews", () => {
   const saved_lines = Array.from({ length: 2300 }, (_, i) => `Codex task ${i + 1}`);
+
+  it("reads only the tail on open, expands the same pane offline on demand and carries that depth into reconnect", async () => {
+    const cached = {
+      terminal_id: first.terminal_id, checkpoint: checkpoint("saved", "saved prompt", "7").checkpoint,
+      history: saved_lines.slice(-64), history_generation: "0", history_gap: false, history_deferred: true,
+    };
+    api.sessionCache.mockResolvedValueOnce({ kind: "loaded", cache: cached })
+      .mockResolvedValueOnce({ kind: "loaded", cache: { ...cached, history: saved_lines, history_deferred: false } });
+    api.openAttachment.mockRejectedValueOnce({ code: "backend_error", message: "Offline" });
+    const scoped = renderer.sessionRenderer(first);
+    renderer.selectSession(first);
+    const { result } = renderHook(() => useAttachment(scoped));
+    await act(async () => { await result.current.connect(first); });
+    expect(scoped.resumeSequence()).toBeNull();
+    expect(scoped.pendingHistory?.()).toBeNull();
+    const tail = visibleTerminal().terminal;
+    expect(tail.buffer.normal.baseY).toBe(64);
+    expect(line(tail)).toBe("Codex task 2237");
+    expect(api.sessionCache).toHaveBeenCalledOnce();
+    tail.scrollToLine(7);
+    tail.scrollToLine(5);
+    await waitFor(() => expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(2300));
+    const expanded = visibleTerminal().terminal;
+    expect(expanded.buffer.normal.viewportY).toBe(2241);
+    expect(line(expanded, 2241)).toBe("Codex task 2242");
+    expect(scoped.resumeSequence()).toBeNull();
+    expect(api.sessionCache).toHaveBeenCalledTimes(2);
+    expect(api.sessionCache).toHaveBeenLastCalledWith({
+      kind: "load", host_key: "local", session_id: first.session_id, terminal_id: first.terminal_id, full_history: true,
+    });
+    await act(async () => { await result.current.connect(first); });
+    expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
+      history_rows: 2300, resume_from: null, cache_preview: { terminal_id: first.terminal_id, sequence: "7" },
+    });
+  });
+
+  it("recovers a rotated live window from the styled cache after the transport closes", async () => {
+    const open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await open(...args);
+      return { ...response, attached: { ...response.attached, history_windows: true } };
+    });
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const id = result.current.state.attachment_id!;
+    const initial = withHistoryManifest(checkpoint(id, "prompt"));
+    await emit(initial);
+    await emit(syncedHistory(initial));
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    const text = "\r\n".repeat(423);
+    await emit(output(id, 0, text));
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(256);
+    expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
+    const sequence = String(text.length);
+    await emit({ event_type: "attachment_exited", attachment_id: id, reason: "session_ended",
+      next_sequence: sequence, received_sequence: sequence, exit_code: 0 });
+    const rows = [
+      { text: "older history", wrapped: false, styles: [{ start: 0, length: 5, style: { bold: true } }] },
+      { text: "prompt", wrapped: false }, ...Array.from({ length: 399 }, () => ({ text: "", wrapped: false })),
+    ];
+    api.sessionCache.mockResolvedValueOnce({ kind: "loaded", cache: {
+      terminal_id: first.terminal_id, checkpoint: checkpoint("saved", "\x1b[24;1H", sequence).checkpoint,
+      history: [], rows, history_generation: "0", history_gap: false,
+    } });
+    visibleTerminal().terminal.scrollToLine(0);
+    await waitFor(() => expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(401));
+    const expanded = visibleTerminal().terminal;
+    expect(line(expanded)).toBe("older history");
+    expect(expanded.buffer.normal.getLine(0)?.getCell(0)?.isBold()).toBeTruthy();
+    expect(expanded.buffer.normal.viewportY).toBe(145);
+    expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
+  });
+
   function savedPreview(terminal_id = first.terminal_id, generation: string | null = "0") {
     api.sessionCache.mockResolvedValue({ kind: "loaded", cache: {
       terminal_id, checkpoint: checkpoint("saved", "saved prompt", "7").checkpoint,

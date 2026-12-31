@@ -3,6 +3,10 @@
 Installs the `ctl` command for local and remote terminal sessions, managed tasks,
 SSH, file copies, port forwards, and VPN connections.
 
+Run `ctl mesh --help` for the opt-in experimental machine directory, ordered
+SSH routes and public-key approval. See the
+[mesh walkthrough](https://github.com/tokn-ai/ctl/blob/main/docs/mesh.md).
+
 ## Select a target
 
 Use `-H`/`--host NAME_OR_ID` for a saved ctl host. Unknown names fail with a

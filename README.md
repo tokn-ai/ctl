@@ -955,6 +955,14 @@ it does not establish a protocol mismatch. Component updates preserve running
 daemons, so an older daemon may still need a manual restart when its sessions
 can be ended.
 
+### Experimental SSH mesh
+
+`ctl mesh init NAME` opts the current CLI profile into a replicated directory
+of machine IDs and names. Each machine keeps its own SSH keys, routes and
+Tailscale identity. A paired router can review a new device's public key
+and install it on a Unix destination after explicit approval.
+See the [mesh walkthrough](docs/mesh.md) for pairing, fallback and revocation.
+
 ### Local diagnostics and audit
 
 Use `ctl logs` for daemon diagnostics and `ctl audit` for connection and credential

@@ -28,6 +28,87 @@ fn reopen(fixture: &Fixture) -> io::Result<CachedPresentation> {
     .ok_or_else(|| invalid("Missing disk preview"))
 }
 
+fn read_view(fixture: &Fixture, view: CacheView) -> io::Result<CachedPresentation> {
+  fixture
+    .store
+    .load_view("local", "session", Some("pane"), view)?
+    .ok_or_else(|| invalid("Missing cached view"))
+}
+
+#[test]
+fn preview_reads_a_tail_and_expansion_preserves_physical_styles_and_wraps() -> io::Result<()> {
+  let lines: Vec<_> = (0..2300).map(|n| format!("line {n}")).collect();
+  let fixture = saved(&format!(
+    "\x1b[32m{}\x1b[0m\r\n{}\r\nlive\r\nprompt",
+    "a".repeat(25),
+    lines.join("\r\n")
+  ))?;
+  let current = fixture.current()?;
+  let physical = current.physical_history.as_ref().unwrap();
+  assert!(physical.end > 64 * 1024);
+  let mut file = OpenOptions::new()
+    .append(true)
+    .open(fixture.directory(false).join(&physical.file))?;
+  writeln!(file, "uncommitted junk")?;
+  let preview = read_view(&fixture, CacheView::Preview)?;
+  assert_eq!(preview.history, lines[lines.len() - 64..]);
+  assert!(preview.history_deferred && preview.rows.is_none());
+  assert!(!preview.history_gap && !preview.history_limited);
+  assert_eq!(preview.history_generation, Some(0));
+
+  let expanded = read_view(&fixture, CacheView::Scrollback)?;
+  assert_eq!(expanded.checkpoint, preview.checkpoint);
+  assert_eq!(expanded.history_generation, preview.history_generation);
+  assert!(expanded.history.is_empty() && !expanded.history_deferred);
+  let rows = expanded.rows.unwrap();
+  assert_eq!(rows.len(), 2302);
+  assert!(rows[0].wrapped && !rows[0].styles.is_empty());
+  assert_eq!(
+    ctmux_proto::normalize_history_rows(&rows),
+    reopen(&fixture)?.history
+  );
+  Ok(())
+}
+
+#[test]
+fn a_preview_skips_older_records_without_weakening_full_reads() -> io::Result<()> {
+  let fixture = saved(&format!("{}prompt", "before\r\n".repeat(2200)))?;
+  let physical = fixture.current()?.physical_history.unwrap();
+  assert!(physical.end > 64 * 1024);
+  let mut file = OpenOptions::new()
+    .write(true)
+    .open(fixture.directory(false).join(&physical.file))?;
+  file.write_all(b"invalid")?;
+  let preview = read_view(&fixture, CacheView::Preview)?;
+  assert!(preview.history_deferred);
+  assert_eq!(preview.history.len(), 64);
+  assert!(read_view(&fixture, CacheView::Scrollback).is_err());
+  assert!(reopen(&fixture).is_err());
+  Ok(())
+}
+
+#[test]
+fn preview_bounds_utf8_bytes_and_preserves_line_only_cache_on_demand() -> io::Result<()> {
+  let fixture = Fixture::new();
+  let line = "界".repeat(1000);
+  fixture.checkpoint(7, "screen", &[line.as_str(); 64])?;
+  let preview = read_view(&fixture, CacheView::Preview)?;
+  assert_eq!(preview.history, vec![line.as_str(); 5]);
+  assert!(preview.history_deferred && !preview.history_gap);
+  let expanded = read_view(&fixture, CacheView::Scrollback)?;
+  assert_eq!(expanded.history, vec![line; 64]);
+  assert!(!expanded.history_deferred && expanded.rows.is_none());
+  let long = "x".repeat(17_000);
+  fixture.checkpoint(8, "screen", &["older", &long])?;
+  let preview = read_view(&fixture, CacheView::Preview)?;
+  assert!(preview.history_deferred && preview.history.is_empty());
+  assert_eq!(
+    read_view(&fixture, CacheView::Scrollback)?.history,
+    ["older", &long]
+  );
+  Ok(())
+}
+
 #[test]
 fn interrupted_sync_preserves_the_full_file_until_verified_replay_commits() -> io::Result<()> {
   let lines: Vec<_> = (1..=2300).map(|n| format!("Codex task {n}")).collect();
@@ -45,6 +126,12 @@ fn interrupted_sync_preserves_the_full_file_until_verified_replay_commits() -> i
   fixture.store.apply(&fixture.identity, &checkpoint)?;
   let preview = reopen(&fixture)?;
   assert_eq!(preview.history, lines);
+  let tail = read_view(&fixture, CacheView::Preview)?;
+  assert!(tail.history_deferred && tail.history_gap);
+  assert_eq!(tail.history, lines[lines.len() - 64..]);
+  let pending = read_view(&fixture, CacheView::Scrollback)?;
+  assert!(pending.rows.is_none() && pending.history_gap);
+  assert_eq!(pending.history, lines);
   assert_eq!(preview.history_generation, Some(0));
   assert!(preview.history_gap);
   assert_eq!(preview.checkpoint.sequence, 200);
@@ -232,6 +319,65 @@ fn rotation_reclaims_oldest_saved_rows_before_seed_or_replay() -> io::Result<()>
   trim_live_history(&directory, u64::MAX)?;
   assert_eq!(reopen(&fixture)?.history, Vec::<String>::new());
   assert!(fixture.current()?.retained_history.is_none());
+  Ok(())
+}
+
+#[test]
+fn shallow_refresh_after_contiguous_output_preserves_the_local_offline_prefix() -> io::Result<()> {
+  for change in [
+    "same",
+    "gap",
+    "generation",
+    "suffix",
+    "screen",
+    "trim",
+    "corrupt",
+  ] {
+    let fixture = saved("older\r\nsame\r\nscreen\r\nprompt")?;
+    let sequence = fixture.output(100, "\r\nmore")?;
+    let saved = fixture.current()?.physical_history.unwrap();
+    assert_eq!(saved.rows, 3);
+    let tail = match change {
+      "suffix" => "other\r\nprompt\r\nmore",
+      "screen" => "screen\r\nprompt\r\nnew",
+      _ => "screen\r\nprompt\r\nmore",
+    };
+    let (mut replace, ready) = checkpoint_pair(
+      tail,
+      sequence + u64::from(change == "gap"),
+      "short",
+      u64::from(change == "generation"),
+    )?;
+    let AttachmentEvent::Replace {
+      history_manifest: Some(manifest),
+      ..
+    } = &mut replace
+    else {
+      unreachable!()
+    };
+    manifest.deferred_rows = if change == "trim" { 1 } else { 2 };
+    if change == "corrupt" {
+      let mut file = OpenOptions::new()
+        .write(true)
+        .open(fixture.directory(false).join(&saved.file))?;
+      file.write_all(b"invalid")?;
+    }
+    fixture.store.apply(&fixture.identity, &replace)?;
+    fixture.store.apply(&fixture.identity, &ready)?;
+    let expanded = read_view(&fixture, CacheView::Scrollback)?;
+    let rows = expanded.rows.unwrap();
+    let expected = match change {
+      "same" => vec!["older", "same", "screen"],
+      "suffix" => vec!["other"],
+      _ => vec!["screen"],
+    };
+    assert_eq!(
+      ctmux_proto::normalize_history_rows(&rows),
+      expected,
+      "{change}"
+    );
+    assert_eq!(fixture.archive()?.history_gap, change != "same");
+  }
   Ok(())
 }
 

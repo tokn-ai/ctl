@@ -5,7 +5,7 @@ use crate::{
 };
 use ctmux_client::{
   AttachmentEvent,
-  cache::{CacheIdentity, CacheStore, CacheWriteScope, CachedPresentation},
+  cache::{CacheIdentity, CacheStore, CacheView, CacheWriteScope, CachedPresentation},
   session::{SessionClient, SessionId},
 };
 use ctmux_proto::ViewLayout;
@@ -27,6 +27,8 @@ pub enum CacheAction {
     host_key: String,
     session_id: String,
     terminal_id: Option<String>,
+    #[serde(default)]
+    full_history: bool,
   },
   Archive {
     host_key: String,
@@ -54,6 +56,9 @@ pub struct CachedPresentationDto {
   terminal_id: String,
   checkpoint: TerminalCheckpointDto,
   history: Vec<String>,
+  history_deferred: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  rows: Option<Vec<ctmux_proto::TerminalHistoryRow>>,
   #[serde(skip_serializing_if = "Option::is_none")]
   history_generation: Option<String>,
   history_gap: bool,
@@ -66,6 +71,8 @@ impl From<CachedPresentation> for CachedPresentationDto {
       terminal_id: cache.terminal_id,
       checkpoint: cache.checkpoint.into(),
       history: cache.history,
+      history_deferred: cache.history_deferred,
+      rows: cache.rows,
       history_generation: cache.history_generation.map(|value| value.to_string()),
       history_gap: cache.history_gap,
       history_limited: cache.history_limited,
@@ -77,7 +84,7 @@ impl From<CachedPresentation> for CachedPresentationDto {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CacheResponse {
   Loaded {
-    cache: Option<CachedPresentationDto>,
+    cache: Option<Box<CachedPresentationDto>>,
   },
   Archived {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,10 +144,16 @@ pub async fn session_cache(
         host_key,
         session_id,
         terminal_id,
+        full_history,
       } => {
+        let view = if full_history {
+          CacheView::Scrollback
+        } else {
+          CacheView::Preview
+        };
         let cache = store
-          .load(&host_key, &session_id, terminal_id.as_deref())?
-          .map(CachedPresentationDto::from);
+          .load_view(&host_key, &session_id, terminal_id.as_deref(), view)?
+          .map(|cached| Box::new(CachedPresentationDto::from(cached)));
         Ok(CacheResponse::Loaded { cache })
       }
       CacheAction::Archive {
@@ -204,6 +217,8 @@ mod tests {
           input_prefix: Vec::new(),
         },
         history: vec!["line".into()],
+        rows: None,
+        history_deferred: true,
         history_generation,
         history_gap,
         history_limited,
@@ -211,6 +226,8 @@ mod tests {
       serde_json::to_value(CachedPresentationDto::from(cache)).unwrap()
     };
     let limited = preview(Some(u64::MAX), false, true);
+    assert_eq!(limited["history_deferred"], true);
+    assert!(limited.get("rows").is_none());
     assert_eq!(limited["history_generation"], u64::MAX.to_string());
     assert_eq!(limited["history_gap"], false);
     assert_eq!(limited["history_limited"], true);

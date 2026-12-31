@@ -18,7 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 time.workspace = true
-ctl-core = { workspace = true, features = ["observability", "presence"] }
+ctl-core = { workspace = true, features = ["background-job", "observability", "presence", "private-fs"] }
+base64.workspace = true
 clap.workspace = true
 cliclack = "0.5.7"
 ctl-client = { workspace = true, features = ["cli"] }
@@ -26,7 +27,7 @@ ctl-proto.workspace = true
 ctl-ipc.workspace = true
 dirs.workspace = true
 serde.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 ctmux-cli.workspace = true
 ctmux-ipc.workspace = true
 ctmux-proto.workspace = true

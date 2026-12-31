@@ -330,7 +330,7 @@ fn expand_hostname(value: &str, match_host: &str) -> Result<String, SshReachabil
   validate_host(&hostname)
 }
 
-fn validate_host(value: &str) -> Result<String, SshReachability> {
+pub(super) fn validate_host(value: &str) -> Result<String, SshReachability> {
   let host = value
     .strip_prefix('[')
     .and_then(|host| host.strip_suffix(']'))

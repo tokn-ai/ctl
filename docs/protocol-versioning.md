@@ -44,6 +44,7 @@ unpublished wire formats.
 | `ctl_identity` | 3 | `1.0.3` |
 | `ctl_maintenance` | 2 | `1.0.2` |
 | `ctl_remote_vpn` | 1 | `1.0.1` |
+| `ctl_mesh` | 1 | `1.0.1` |
 | `ctl_forwarding` | 1 | `1.0.1` |
 | `ctl_transport` | 1 | `1.0.1` |
 | `ctl_files` | 1 | `1.0.1` |
@@ -51,6 +52,19 @@ unpublished wire formats.
 | `ctream_sdk` | 1 | `1.0.1` |
 | `ctream_daemon` (host-local) | 1 | `1.0.1` |
 | `ctream_browser` | 1 | `1.0.1` |
+
+The experimental [`ctl_mesh`](mesh.md) contract starts at `1.0.1` (internal
+build 1). Only `ctl` advertises it. An SSH invocation selects an exact version
+with `mesh peer` or `mesh enter`, `--protocol`, the expected machine UUID
+and an optional pinned account UUID. The destination checks the version,
+local opt-in and identities before proceeding. `enter` opens a plain shell.
+`peer` sends the version and machine UUID, then handles one directory
+exchange, queue submission or public-key grant or revocation. Each JSON
+frame has a four-byte big-endian length and a 64 KiB limit. The caller
+checks the greeting before sending any request. Offline directory and
+public-key request files carry the same version. Older CLIs without this
+contract cannot join the experiment. Existing SSH and daemon contracts
+and product versions are unchanged.
 
 `ctream_sdk` starts at 1.0.1 (build 1) for local automation clients invoking
 the `ctream` executable. The SDK selects `do TARGET --protocol 1.0.1` and

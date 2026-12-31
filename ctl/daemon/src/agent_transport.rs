@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, BufReader, ReadBuf};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use super::ssh_process::Process;
+use super::child_process::Process;
 use super::{RequestError, SSH_PROGRAM, State, append_target_arguments, control_master_is_ready};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);

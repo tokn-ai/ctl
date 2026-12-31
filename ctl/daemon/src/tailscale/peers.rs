@@ -1,69 +1,29 @@
 //! On-demand peer discovery is separate from the frequent, peer-free health probe.
 
-use std::io;
-use std::process::Stdio;
+use std::time::Duration;
 
 use ctl_ipc::ServerMessage;
-use ctl_ipc::tailscale::{BATCH_SIZE, MAX_MANAGED_PEERS, ManagedPeers, PeerList, running_peers};
-use tokio::io::{AsyncReadExt as _, AsyncWrite};
+use ctl_ipc::tailscale::{BATCH_SIZE, MAX_MANAGED_PEERS, ManagedPeers, PeerList};
+use tokio::io::AsyncWrite;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::{COMMAND_TIMEOUT, ContainerEngine, ManagedVpn};
 use crate::{RequestError, vpn_service::VpnService};
 
-const MAX_STATUS_BYTES: u64 = 4 * 1024 * 1024;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct PeerSource {
   pub connection_id: String,
-  pub engine: ContainerEngine,
-  pub container_id: String,
-}
-
-impl ManagedVpn {
-  pub(crate) fn peer_source(&self) -> Option<PeerSource> {
-    self.status().is_route_ready().then(|| PeerSource {
-      connection_id: self.container.metadata.connection_id.clone(),
-      engine: self.container.engine.clone(),
-      container_id: self.container.id.clone(),
-    })
-  }
+  pub requests: mpsc::Sender<oneshot::Sender<PeerList>>,
 }
 
 impl PeerSource {
-  async fn read(&self) -> io::Result<PeerList> {
-    let mut child = self
-      .engine
-      .command()
-      .args([
-        "exec",
-        &self.container_id,
-        "tailscale",
-        "--socket=/run/tailscale/tailscaled.sock",
-        "status",
-        "--json",
-        "--peers=true",
-      ])
-      .stdout(Stdio::piped())
-      .spawn()?;
-    let stdout = child
-      .stdout
-      .take()
-      .ok_or_else(|| io::Error::other("Missing Tailscale stdout"))?;
-    let mut bytes = Vec::new();
-    stdout
-      .take(MAX_STATUS_BYTES + 1)
-      .read_to_end(&mut bytes)
-      .await?;
-    if bytes.len() as u64 > MAX_STATUS_BYTES || !child.wait().await?.success() {
-      return Err(io::Error::other("Cannot read Tailscale peer status"));
-    }
-    serde_json::from_slice(&bytes)
-      .ok()
-      .as_ref()
-      .and_then(running_peers)
-      .ok_or_else(|| io::Error::other("Invalid Tailscale peer status"))
+  async fn read(&self) -> Result<PeerList, ()> {
+    let (reply, rx) = oneshot::channel();
+    self.requests.send(reply).await.map_err(|_| ())?;
+    rx.await.map_err(|_| ())
   }
 }
 
@@ -91,18 +51,21 @@ async fn discover(service: &VpnService) -> Result<ManagedPeers, RequestError> {
       result.incomplete = true;
     }
   }
-  // Ignore a released or replaced lease, even if its shared container still
-  // answered. The original engine and immutable container ID must both match.
+  // Discard late results from an old worker, even if a new connection
+  // has already been started for the same profile.
   let current = service
     .tailscale_sources()
     .await
     .map_err(RequestError::VpnFailed)?;
   // If the aggregate limit is reached, keep the same devices across refreshes
-  // regardless of the order in which the containers answered.
+  // regardless of the order in which the workers answered.
   observations.sort_by(|(a, _), (b, _)| a.connection_id.cmp(&b.connection_id));
   let mut remaining = MAX_MANAGED_PEERS;
   for (source, mut list) in observations {
-    if !current.contains(&source) {
+    if !current
+      .iter()
+      .any(|other| other.requests.same_channel(&source.requests))
+    {
       continue;
     }
     result.incomplete |= list.incomplete || list.peers.len() > remaining;

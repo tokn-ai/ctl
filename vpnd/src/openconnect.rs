@@ -43,6 +43,21 @@ pub struct Profile {
 }
 
 impl Profile {
+  pub(super) fn array(
+    url: String,
+    username: String,
+    password: Zeroizing<String>,
+    auth_method: Option<String>,
+  ) -> Self {
+    Self {
+      url,
+      username,
+      password,
+      auth_method: auth_method.filter(|value| !value.is_empty()),
+      protocol: Protocol::Array,
+    }
+  }
+
   pub fn validate(&self) -> Result<()> {
     let url = url::Url::parse(&self.gateway()).context("invalid OpenConnect gateway")?;
     ensure!(

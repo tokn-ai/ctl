@@ -395,7 +395,7 @@ named for its bundle and native target, with matching metadata and checksum.
 VPN profiles remain in the local catalog. Use `ctl --host GATEWAY vpn start NAME_OR_ID`,
 `vpn list`, and `vpn stop NAME_OR_ID` to run and manage a profile on an SSH host.
 Use `--destination SSH_DESTINATION` instead of `--host` for a temporary gateway.
-The gateway needs updated ctl-agent/ctld components and Docker or Podman. Its
+The gateway needs updated ctl-agent/ctld components with a matching vpnd worker. Its
 VPN SOCKS5 listener stays on remote loopback; traffic travels through SSH.
 Remote VPNs keep running until explicitly stopped, including after SSH disconnects.
 Profile creation and removal remain local operations.
@@ -461,7 +461,7 @@ combines saved profiles from `~/.tokn/ctl/vpns.json` (or
 `CTL_VPNS_PATH`) with runtime connections and their current SOCKS5 endpoints. It
 never starts a daemon. Saved profiles stay visible as disconnected when inventory
 is complete, or unavailable when it cannot be checked. `vpn start` connects a
-saved profile and recreates its container when missing. Supply its exact stable
+saved profile through the broker's `vpnd` worker. Supply its exact stable
 ID or unique exact name. `vpn stop` also accepts runtime VPN IDs. Omitting the
 start selector opens a picker in an interactive terminal; stop does the same
 with a current daemon. An older daemon uses its untargeted single-connection stop
@@ -470,11 +470,13 @@ connection. All five commands support `--json`; create remains interactive and
 returns saved metadata, while list returns a snapshot
 with sanitized merged `entries`, raw runtime `connections`, and inventory warnings.
 Older daemons can report their local connection, but unmatched saved profiles
-remain unavailable because shared-container inventory cannot be verified.
+remain unavailable when the inventory is incomplete. The CLI encrypts the full
+catalog on first load. Keep `vpns.json.key` with it and retain access to the
+system credential store. Headless Linux uses a private key file.
 
 Use `vpn remove NAME_OR_ID` to delete a saved profile. Omitting its selector
 opens a profile picker. Removal always requires interactive confirmation,
-defaulting to No, and retains Tailscale identity volumes. There is no `--yes`
+defaulting to No, and retains reusable Tailscale identities. There is no `--yes`
 bypass. Stop any unneeded remote instances on their gateways first. Remove
 or replace references in all saved host methods, including alternate routes.
 Deletion requires readable host settings, complete local inventory and a

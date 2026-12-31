@@ -9,6 +9,7 @@ import { metadataArguments, targetFromArtifacts } from "./signed-cargo-target.mt
 import { developmentEnvironment, signDevelopmentHelper } from "./ctld-signed.mts";
 import { runBuildCommand, type BuildCommandRunner } from "./build-command.mts";
 import { ensurePrivateDirectory } from "./signed-runtime.mts";
+import { nativeVpnWorker } from "./vpnd.mts";
 
 const executables = [...agentComponents, "ctlup"] as const;
 type Executable = typeof executables[number];
@@ -117,10 +118,11 @@ export async function buildLocalDevelopment(
   const checkout = join(development, checkout_id);
   await ensurePrivateDirectory(checkout);
   const cache = join(checkout, "cargo");
+  const native_target = options.native_target ?? host;
+  env.CTL_BUNDLE_VPND = await nativeVpnWorker(workspace, cargo_cwd, native_target, cache, env, run, options.cargo_args);
   const compiled = artifacts((await invoke("cargo", buildArguments(options.cargo_args, cache))).stdout, cargo_cwd);
   const normalized = Object.fromEntries(await Promise.all(Object.entries(compiled).map(async ([name, path]) => [name, await realpath(path)]))) as Record<Executable, string>;
   const target = targetFromArtifacts(await realpath(cache), normalized) ?? host;
-  const native_target = options.native_target ?? host;
   if (!nativeTargetPattern.test(target) ||
     (target !== native_target && target !== native_target.replace(/-unknown-linux-gnu$/, "-unknown-linux-musl"))) {
     throw new Error("development artifacts do not target a supported native platform");

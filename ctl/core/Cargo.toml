@@ -16,6 +16,10 @@ name = "ctl_core"
 
 [dependencies]
 dirs.workspace = true
+base64 = { workspace = true, optional = true }
+getrandom = { version = "0.4.3", optional = true }
+keyring = { version = "3.6.3", optional = true, default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+zeroize = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 semver = { version = "1", optional = true }
 serde.workspace = true
@@ -45,6 +49,7 @@ ctld-bundle-build = ["development", "dep:serde_json", "dep:rustix"]
 observability = ["dep:time", "dep:rusqlite", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "uuid/serde", "dep:rustix"]
 test-fixtures = ["dep:tokio", "dep:uuid"]
 executable = ["dep:serde_json", "dep:hex", "dep:sha2", "background-async", "bundles"]
+vpn-vault = ["private-fs", "dep:base64", "dep:getrandom", "dep:keyring", "dep:uuid", "dep:zeroize"]
 private-fs = ["dep:rustix"]
 bundles = ["dep:semver", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "private-fs", "dep:time"]
 

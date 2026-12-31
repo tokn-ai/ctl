@@ -377,10 +377,10 @@ fn vpn_record(connection: CredentialMetadata) -> Option<CredentialRecord> {
     } => return None,
     CredentialSettings::Tailscale { hostname } => (
       CredentialKind::TailscaleSignIn,
-      CredentialStorage::ContainerVolume,
+      CredentialStorage::VpnHost,
       clean(hostname),
       None,
-      "Saved Tailscale connection. Sign-in state is unverified; any persisted sign-in is held in its container volume.",
+      "Saved Tailscale profile. The VPN host encrypts its identity. Sign-in state is unverified.",
     ),
     CredentialSettings::Openvpn => (
       CredentialKind::OpenvpnProfile,

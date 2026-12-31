@@ -11,9 +11,9 @@ use tokio::io::AsyncReadExt as _;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 
+use super::child_process::Process;
 use super::port_forwarding::{ForwardControl, ForwardRegistry, ForwardUsage, ListenerChange};
 use super::shared_forwarding::{OwnedListener, relay_stream_with_eof_timeout};
-use super::ssh_process::Process;
 use super::{RequestError, udp_forwarding, validate_forward};
 
 const RELAY: &str = include_str!("wsl_forwarding.sh");

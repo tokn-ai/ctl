@@ -19,8 +19,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::child_process::Process;
 use super::port_forwarding::ForwardUsage;
-use super::ssh_process::Process;
 use super::{RequestError, SSH_PROGRAM, append_target_arguments};
 
 const PEER_QUEUE: usize = 8;

@@ -12,6 +12,13 @@ The native build prepares all six runtime commands and the separate `ctlup`
 manager together. On macOS it signs the complete `ctld.app` using the shared
 development provisioning profile.
 
+Both this build and `ctlup dev --app` build the native [VPN worker](../vpnd/README.md#build)
+first and embed it in `ctld`. Install the Go and native build dependencies
+listed there, or set `CTL_BUNDLE_VPND` to a trusted matching executable's
+absolute path. Windows development builds can also embed a Linux OpenConnect
+worker via `CTL_BUNDLE_VPND_WSL`. Otherwise use the runtime options in
+[managed VPNs](vpn.md#worker-deployment).
+
 ```sh
 ctlup dev
 ctlup status --json

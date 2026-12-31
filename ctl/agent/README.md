@@ -15,7 +15,7 @@ installation of these commands, use `cargo install --locked ctl-cli ctmux-cli`.
 
 The agent runs for the lifetime of a connection; the companion daemons preserve
 sessions and tasks after disconnecting. Keep all four package versions aligned.
-VPN containers and their heartbeat interests belong to remote `ctld` and survive
+The remote `ctld` owns per-profile `vpnd` workers. They continue running after
 closing a VPN control or TCP channel. `ctl-agent vpn` exposes only bounded VPN
 requests, never the complete broker socket. The remote bundle's macOS `ctld`
 companion supports this VPN interface; the separately signed `ctld.app` continues

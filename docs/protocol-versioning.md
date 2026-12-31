@@ -579,11 +579,15 @@ contracts omit OpenVPN providers and connections. Older selections retain
 VPN control and routes for OpenConnect and Tailscale. The remote channel's
 client identity selection also remains available from `1.1.2` onward.
 
-The local container manager uses the OpenVPN image's shared-runtime marker `2`
-and retains marker `1` for OpenConnect and Tailscale. Saved profile documents
-keep schema `2` and gain an OpenVPN variant. Clients from before the addition
-cannot read documents containing the new variant. Other named wire contracts
-and the product release version stay the same.
+The previous container manager used shared-runtime marker `2` for OpenVPN and
+marker `1` for OpenConnect and Tailscale. Saved profile schema `2` gained the
+OpenVPN variant. Clients from before the addition cannot read documents
+containing the new variant.
+
+The [vpnd migration](vpn.md) replaces that implementation without changing a
+published operation, field, version, internal build or negotiation. The matched
+worker's private pipes stay within the VPN host. Encrypted catalog schema `3`
+is a local storage change. Older clients cannot read a migrated file.
 
 Product release `v0.1.4` freezes `ctld` `1.3.20` (build 20),
 `ctl_remote_vpn` `1.2.3` (build 3), `ctl_transport` `1.1.2` (build 2), and

@@ -52,6 +52,16 @@ async function fixture(t: TestContext, settings: {
       assert.equal(args[args.indexOf("--target-dir") + 1], dedicated);
       assert.ok(args.includes("--locked"));
       assert.equal(context.env.CTL_BUNDLED_CTLD_DIR, undefined);
+      const worker = join(dedicated, "native", "vpnd");
+      if (args.includes("vpnd")) {
+        assert.equal(args[args.indexOf("--target") + 1], settings.native_target ?? host);
+        assert.ok(args.includes("config with spaces.toml"));
+        assert.equal(context.env.CARGO_PROFILE_DEV_DEBUG, "0");
+        await mkdir(join(dedicated, "native"), { recursive: true });
+        await writeFile(worker, "vpn worker", { mode: 0o755 });
+        return { stdout: JSON.stringify({ reason: "compiler-artifact", target: { name: "vpnd", kind: ["bin"] }, executable: worker }), stderr: "" };
+      }
+      assert.equal(context.env.CTL_BUNDLE_VPND, worker);
       const directory = join(dedicated, target, "custom-profile");
       await mkdir(directory, { recursive: true });
       const messages = [];
@@ -109,19 +119,21 @@ async function fixture(t: TestContext, settings: {
   const options: LocalDevelopmentOptions = { workspace, output, cargo_cwd, native_target: settings.native_target,
     cargo_args: ["run", "--manifest-path", "Cargo.toml", "--target-dir", target_directory, "--profile", "custom-profile", "--target", target,
       "--config", "config with spaces.toml", "--features", "app-only", "--bin", "desktop", "--", "--app-only"],
-    env: { ...process.env, HOME: home, CARGO_TARGET_DIR: "inherited Cargo target", RUSTC: "fixture-rustc", CTLD_PROVISIONING_PROFILE: profile,
+    env: { ...process.env, HOME: home, CARGO_TARGET_DIR: "inherited Cargo target", CTL_BUNDLE_VPND: undefined, RUSTC: "fixture-rustc", CTLD_PROVISIONING_PROFILE: profile,
       CTL_BUNDLED_CTLD_DIR: "unrelated release payload", CTLD_SIGNING_TIMESTAMP: "secure", CTLUP_DEVELOPMENT_EXECUTABLE: signer } };
   return { root, workspace, output, home, cargo_cwd, target_directory, dedicated, calls, original_paths, run, options, signer };
 }
 
-test("one native build snapshots all runtime commands and ctlup from Cargo's actual custom target/profile outputs", async (t) => {
+test("the native worker is embedded before snapshotting the runtime commands and ctlup from Cargo's custom outputs", async (t) => {
   const input = await fixture(t, { target: "x86_64-unknown-linux-musl" });
   const result = await buildLocalDevelopment(input.options, input.run);
   assert.equal(result.target_triple, "x86_64-unknown-linux-musl");
   assert.equal(result.ctld_package, null);
   assert.deepEqual(JSON.parse(await readFile(join(input.output, "result.json"), "utf8")), result);
-  assert.equal(input.calls.filter((call) => call.command === "cargo" && call.args[0] === "build").length, 1);
-  const build = input.calls.find((call) => call.command === "cargo" && call.args[0] === "build")!;
+  const builds = input.calls.filter((call) => call.command === "cargo" && call.args[0] === "build");
+  assert.equal(builds.length, 2);
+  assert.ok(builds[0]!.args.includes("vpnd"));
+  const build = builds[1]!;
   assert.ok(build.args.includes("custom-profile"));
   assert.ok(build.args.includes("config with spaces.toml"));
   assert.ok(!build.args.includes("app-only"));
@@ -145,7 +157,7 @@ test("a Darwin target is stripped before passing its helper to the launching upd
   assert.equal(receipt.development.dirty, true);
   assert.deepEqual((await readdir(result.ctld_package!)).sort(), ["ctld.app", "installation.json"]);
   assert.equal(await readFile(join(result.ctld_package!, "ctld.app/Contents/MacOS/ctld"), "utf8"), "compiled ctld:stripped");
-  assert.equal(input.calls.filter((call) => call.command === "cargo" && call.args[0] === "build").length, 1);
+  assert.equal(input.calls.filter((call) => call.command === "cargo" && call.args[0] === "build").length, 2);
   assert.equal(input.calls.filter((call) => call.command === input.signer).length, 1);
   assert.deepEqual(await readdir(input.home), []);
 });

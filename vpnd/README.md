@@ -2,7 +2,9 @@
 
 `vpnd` runs one VPN profile per process. Applications opt in by using its loopback SOCKS5 proxy. The daemon exchanges IP packets in userspace, requires no administrative privileges or system TUN adapter, and leaves host routes and DNS alone. It starts no Docker, Podman, or separate VPN clients.
 
-This standalone preview has its own JSON input. Starting it does not change the desktop, `ctld`, existing VPN profiles or running connections.
+The CLI and desktop use `vpnd` through `ctld` for [managed VPNs](../docs/vpn.md).
+This page covers standalone use. The standalone JSON input and optional
+Tailscale state file are separate from ctl's encrypted profiles and identities.
 
 ## Build
 

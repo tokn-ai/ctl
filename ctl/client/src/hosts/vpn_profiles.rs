@@ -5,9 +5,15 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::hosts::{ConnectionTargetDto, SavedVpnDocument, storage};
+use ctl_core::vpn_vault::{self, Key};
 use ctl_ipc::{VpnConnection, VpnSnapshot, VpnState};
 use sha2::{Digest as _, Sha256};
 
+mod protected;
+use protected::Envelope;
+
+// Allow room for the envelope and base64, preserving the plaintext limit.
+const MAX_STORED_BYTES: u64 = 3 * 1024 * 1024;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Returns the configured VPN profiles path.
@@ -30,15 +36,49 @@ pub fn path() -> Result<PathBuf, Error> {
 /// # Errors
 /// Returns an error for an unreadable, unsafe, oversized, or invalid file.
 pub fn load(path: &Path) -> Result<SavedVpnDocument, Error> {
+  let loaded = read(path)?;
+  // Readers of an encrypted file stay lock-free. Re-read old documents under
+  // the writer lock so migration never replaces a concurrent edit.
+  if loaded.legacy() {
+    return Ok(LockedProfiles::load(path)?.document);
+  }
+  Ok(loaded.document)
+}
+
+/// Read a snapshot for a pending interactive choice, without committing a
+/// migration if the user cancels or the selected item disappears.
+///
+/// # Errors
+/// Returns an error for an unreadable, unsafe, oversized, or invalid file.
+pub fn preview(path: &Path) -> Result<SavedVpnDocument, Error> {
+  read(path).map(|loaded| loaded.document)
+}
+
+/// Recheck a picker selection and migrate a legacy catalog only if the
+/// stable ID still exists. Never resolve a deleted ID as a display name.
+///
+/// # Errors
+/// Reports missing profiles or failures reading or protecting the catalog.
+pub fn load_selected(path: &Path, id: &str) -> Result<VpnConnection, Error> {
+  let current = LockedProfiles::open(path)?;
+  let selected = current
+    .find(id)
+    .cloned()
+    .ok_or_else(|| Error::NotFound(id.to_owned()))?;
+  current.protect()?;
+  Ok(selected)
+}
+
+fn read(path: &Path) -> Result<Loaded, Error> {
   match fs::symlink_metadata(parent(path)) {
     Ok(metadata) if !metadata.is_dir() || !safe_directory_permissions(&metadata) => {
       return Err(Error::UnsafeDirectory);
     }
     Ok(_) => {}
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SavedVpnDocument::default()),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Loaded::default()),
     Err(_) => return Err(Error::Unreadable),
   }
-  read(path).map(|(document, _)| document)
+  read_file(path)
 }
 
 /// Check the latest local runtime inventory before editing or deleting a profile.
@@ -74,12 +114,25 @@ pub fn require_stopped(connection: &VpnConnection, snapshot: &VpnSnapshot) -> Re
   Ok(())
 }
 
-fn read(path: &Path) -> Result<(SavedVpnDocument, Option<String>), Error> {
+#[derive(Default)]
+struct Loaded {
+  document: SavedVpnDocument,
+  revision: Option<String>,
+  key: Option<Key>,
+}
+
+impl Loaded {
+  fn legacy(&self) -> bool {
+    self.revision.is_some() && self.key.is_none()
+  }
+}
+
+fn read_file(path: &Path) -> Result<Loaded, Error> {
   match fs::symlink_metadata(path) {
     Ok(metadata) if !metadata.is_file() => return Err(Error::UnsafeFile),
     Ok(_) => {}
     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-      return Ok((SavedVpnDocument::default(), None));
+      return Ok(Loaded::default());
     }
     Err(_) => return Err(Error::Unreadable),
   }
@@ -91,16 +144,30 @@ fn read(path: &Path) -> Result<(SavedVpnDocument, Option<String>), Error> {
   require_private_file(&metadata)?;
   let mut bytes = zeroize::Zeroizing::new(Vec::new());
   file
-    .take(MAX_BYTES + 1)
+    .take(MAX_STORED_BYTES + 1)
     .read_to_end(&mut bytes)
     .map_err(|_| Error::Unreadable)?;
+  if bytes.len() as u64 > MAX_STORED_BYTES {
+    return Err(Error::TooLarge);
+  }
+  let revision = Some(revision(&bytes));
+  let mut key = None;
+  if let Ok(envelope) = serde_json::from_slice::<Envelope>(&bytes) {
+    let stored = vpn_vault::key(path, false).map_err(|_| Error::Protection)?;
+    bytes = envelope.open(&stored)?;
+    key = Some(stored);
+  }
   if bytes.len() as u64 > MAX_BYTES {
     return Err(Error::TooLarge);
   }
   // Expose a fixed error because JSON parser diagnostics can contain passwords.
   let document: SavedVpnDocument = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
   document.validate()?;
-  Ok((document, Some(revision(&bytes))))
+  Ok(Loaded {
+    document,
+    revision,
+    key,
+  })
 }
 
 fn revision(bytes: &[u8]) -> String {
@@ -114,6 +181,7 @@ pub struct LockedProfiles<'a> {
   _lock: File,
   document: SavedVpnDocument,
   revision: Option<String>,
+  key: Option<Key>,
 }
 
 impl<'a> LockedProfiles<'a> {
@@ -123,13 +191,31 @@ impl<'a> LockedProfiles<'a> {
     let directory = parent(path);
     prepare_directory(directory)?;
     let lock = lock_directory(directory)?;
-    let (document, revision) = read(path)?;
+    let loaded = read(path)?;
     Ok(Self {
       path,
       _lock: lock,
-      document,
-      revision,
+      document: loaded.document,
+      revision: loaded.revision,
+      key: loaded.key,
     })
+  }
+
+  /// Open a snapshot for reading, migrating a valid legacy catalog atomically.
+  /// Edits instead use `open` so only successful mutations rewrite the file.
+  ///
+  /// # Errors
+  /// Returns an error when opening or protecting the file fails.
+  pub fn load(path: &'a Path) -> Result<Self, Error> {
+    Self::open(path)?.protect()
+  }
+
+  fn protect(self) -> Result<Self, Error> {
+    if self.revision.is_some() && self.key.is_none() {
+      self.commit()
+    } else {
+      Ok(self)
+    }
   }
 
   #[must_use]
@@ -242,6 +328,10 @@ impl<'a> LockedProfiles<'a> {
     if bytes.len() as u64 > MAX_BYTES {
       return Err(Error::TooLarge);
     }
+    if self.key.is_none() {
+      self.key = Some(vpn_vault::key(self.path, true).map_err(|_| Error::Protection)?);
+    }
+    let bytes = Envelope::seal(&bytes, self.key.as_ref().ok_or(Error::Protection)?)?;
     persist_under_lock(self.path, &bytes)?;
     self.revision = Some(revision(&bytes));
     Ok(self)
@@ -469,6 +559,10 @@ pub enum Error {
   UnsafeDirectory,
   #[error("Saved VPN profiles exceed the 2 MiB size limit. The file is unchanged.")]
   TooLarge,
+  #[error(
+    "Could not protect or unlock the VPN profiles. Check the system credential store and the original VPN key file."
+  )]
+  Protection,
   #[error("Could not parse the VPN profiles file. Check its JSON before retrying.")]
   Invalid,
   #[error("The new VPN profile has invalid settings. Saved profiles are unchanged.")]
@@ -479,12 +573,10 @@ pub enum Error {
   DuplicateName,
   #[error("Create a new connection to use a different VPN provider.")]
   ProviderChanged,
-  #[error(
-    "VPN status is incomplete. Check the container engine and ctld version, then refresh before changing this profile."
-  )]
+  #[error("VPN status is incomplete. Check ctld, then refresh before changing this profile.")]
   InventoryUnavailable,
   #[error(
-    "VPN {0:?} is active. Stop it and wait for its container to exit before changing this profile."
+    "VPN {0:?} is active. Stop it and wait for it to disconnect before changing this profile."
   )]
   Active(String),
   #[error(
@@ -525,6 +617,7 @@ mod tests {
     fn new() -> Self {
       let root = std::env::temp_dir().join(format!("ctl-vpn-profiles-{}", uuid::Uuid::new_v4()));
       fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+      vpn_vault::fixture_key(&root.join("vpns.json")).unwrap();
       Self(root)
     }
 
@@ -923,12 +1016,88 @@ mod tests {
   }
 
   #[test]
+  fn encrypted_catalog_uses_fresh_nonces_and_rejects_tampering_or_missing_keys() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let key = fixture.0.join("vpns.json.key");
+    let save = || {
+      let bytes = fs::read_to_string(&path).unwrap();
+      for secret in [
+        "fixture-token",
+        "fixture-user",
+        "fixture-password",
+        "example.test",
+      ] {
+        assert!(!bytes.contains(secret));
+      }
+      serde_json::from_str::<serde_json::Value>(&bytes).unwrap()
+    };
+    create(&path, &profile("test")).unwrap();
+    let first = save();
+    LockedProfiles::open(&path)
+      .unwrap()
+      .replace(profile("test"))
+      .unwrap();
+    let mut current = save();
+    assert_ne!(first["nonce"], current["nonce"]);
+    assert_ne!(first["ciphertext"], current["ciphertext"]);
+    assert!(load(&path).unwrap().connections == vec![profile("test")]);
+
+    let intact = fs::read(&path).unwrap();
+    current["ciphertext"] = first["ciphertext"].clone();
+    let tampered = serde_json::to_vec(&current).unwrap();
+    fixture.write(&tampered);
+    assert!(matches!(load(&path), Err(Error::Protection)));
+    assert!(matches!(
+      create(&path, &profile("other")),
+      Err(Error::Protection)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), tampered);
+    fixture.write(&intact);
+    fs::remove_file(&key).unwrap();
+    assert!(matches!(load(&path), Err(Error::Protection)));
+    assert!(matches!(
+      create(&path, &profile("other")),
+      Err(Error::Protection)
+    ));
+    assert!(!key.exists());
+    vpn_vault::fixture_key(&path).unwrap();
+    assert!(matches!(load(&path), Err(Error::Protection)));
+    assert_eq!(fs::read(path).unwrap(), intact);
+  }
+
+  #[test]
+  fn rejects_public_or_linked_keys_without_overwriting_plaintext_or_ciphertext() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let key = fixture.0.join("vpns.json.key");
+    let other = fixture.0.join("other.key");
+    fixture.write_document(vec![profile("test")]);
+    let original = fs::read(&path).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(matches!(load(&path), Err(Error::Protection)));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(load(&path).unwrap().connections == vec![profile("test")]);
+    let encrypted = fs::read(&path).unwrap();
+    assert_ne!(encrypted, original);
+    fs::hard_link(&key, &other).unwrap();
+    assert!(matches!(load(&path), Err(Error::Protection)));
+    fs::remove_file(&key).unwrap();
+    symlink(&other, &key).unwrap();
+    assert!(matches!(load(&path), Err(Error::Protection)));
+    assert_eq!(fs::read(path).unwrap(), encrypted);
+  }
+
+  #[test]
   fn creates_private_catalog_and_lock_in_new_private_directories() {
     let fixture = Fixture::new();
     let directory = fixture.0.join("new/nested");
     let path = directory.join("custom.json");
     let connection = profile("work");
-    create(&path, &connection).unwrap();
+    let locked = LockedProfiles::open(&path).unwrap();
+    vpn_vault::fixture_key(&path).unwrap();
+    drop(locked.append(connection.clone()).unwrap());
     let saved = load(&path).unwrap();
     assert_eq!(saved.schema_version, 2);
     assert_eq!(saved.connections.len(), 1);
@@ -939,13 +1108,17 @@ mod tests {
         0o700
       );
     }
-    for path in [&path, &directory.join("vpns.lock")] {
+    for path in [
+      &path,
+      &directory.join("vpns.lock"),
+      &directory.join("custom.json.key"),
+    ] {
       assert_eq!(
         fs::metadata(path).unwrap().permissions().mode() & 0o777,
         0o600
       );
     }
-    assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 3);
   }
 
   #[test]
@@ -965,7 +1138,7 @@ mod tests {
   }
 
   #[test]
-  fn migrates_legacy_catalog_only_when_appending_and_preserves_existing_settings() {
+  fn migrates_legacy_catalog_on_read_and_preserves_existing_settings() {
     let fixture = Fixture::new();
     let legacy = serde_json::json!({
       "schema_version": 1,
@@ -982,8 +1155,15 @@ mod tests {
     let original = serde_json::to_vec(&legacy).unwrap();
     fixture.write(&original);
     let before = load(&fixture.path()).unwrap();
-    assert_eq!(before.schema_version, 1);
-    assert_eq!(fs::read(fixture.path()).unwrap(), original);
+    assert_eq!(before.schema_version, 2);
+    let stored = fs::read_to_string(fixture.path()).unwrap();
+    assert!(!stored.contains("legacy-token") && !stored.contains("legacy-password"));
+    assert_eq!(
+      serde_json::from_str::<serde_json::Value>(&stored).unwrap()["schema_version"],
+      3
+    );
+    assert!(load(&fixture.path()).unwrap().connections == before.connections);
+    assert_eq!(fs::read(fixture.path()).unwrap(), stored.as_bytes());
     let tailscale = VpnConnection {
       connection_id: "tailnet".into(),
       name: "Tailnet".into(),

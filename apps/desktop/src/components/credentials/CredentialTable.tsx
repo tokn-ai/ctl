@@ -13,7 +13,7 @@ const kind_labels: Record<CredentialRecord["kind"], string> = {
 const storage_labels: Record<CredentialRecord["storage"], string> = {
   keychain: "credentials.keychain",
   vpn_settings: "credentials.vpn_settings",
-  container_volume: "credentials.container_volume",
+  vpn_host: "credentials.vpn_host",
 };
 
 interface Props {
@@ -34,7 +34,7 @@ export function CredentialTable({ credentials, busy_id, on_forget, on_manage_vpn
         <th scope="row"><span title={[credential.name, detail].filter(Boolean).join("\n")}>{credential.name}</span></th>
         <td><span title={detail ?? undefined}>{t(kind_labels[credential.kind])}</span></td>
         <td><span title={[credential.account, credential.target].filter(Boolean).join(" · ") || undefined}>{[credential.account, credential.target].filter(Boolean).join(" · ") || t("credentials.not_recorded")}</span></td>
-        <td><span title={credential.storage === "vpn_settings" ? t("credentials.vpn_storage_detail") : credential.storage === "container_volume" ? t("credentials.tailscale_storage_detail") : t("credentials.keychain_storage_detail")}>{t(storage_labels[credential.storage])}</span></td>
+        <td><span title={credential.storage === "vpn_settings" ? t("credentials.vpn_storage_detail") : credential.storage === "vpn_host" ? t("credentials.tailscale_storage_detail") : t("credentials.keychain_storage_detail")}>{t(storage_labels[credential.storage])}</span></td>
         <td><span title={t("credentials.date_tooltip", { created: dateLabel(credential.created_at_ms), updated: dateLabel(credential.updated_at_ms) })}>{credential.updated_at_ms === null ? t("credentials.not_recorded") : new Date(credential.updated_at_ms).toLocaleDateString(locale)}</span></td>
         <td className="credentials-row-action">{credential.storage === "keychain" && credential.action === "forget"
           ? <button type="button" disabled={busy_id !== null} aria-label={t("credentials.forget_named", { name: credential.name })} onClick={() => on_forget(credential)}>{busy_id === credential.credential_id ? t("credentials.forgetting") : t("credentials.forget")}</button>

@@ -15,7 +15,7 @@ export type BuildCommandRunner = (
 export const runBuildCommand: BuildCommandRunner = (command, args, context) =>
   new Promise((resolve, reject) => {
     const child = execFile(command, args, {
-      cwd: context.cwd, env: context.env, timeout: context.timeout_ms,
+      cwd: context.cwd, env: context.env, timeout: context.timeout_ms, windowsHide: true,
       maxBuffer: args[0] === "--component-info" ? 16 * 1024 : 32 * 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (error) reject(error);

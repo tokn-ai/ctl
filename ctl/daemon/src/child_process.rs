@@ -1,4 +1,4 @@
-//! Own SSH children and the Windows `ProxyCommand` process tree, including on ctld death.
+//! Own unattended children and Windows process trees, including on ctld death.
 
 use std::io;
 use std::process::ExitStatus;

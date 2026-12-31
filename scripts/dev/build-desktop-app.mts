@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { parseHelperComponent } from "../shared/protocol-contract.mts";
 import { createWindowsPortable } from "../shared/windows-portable.mts";
 import { buildDaemons } from "./daemon-build.mts";
+import { nativeVpnWorker } from "./vpnd.mts";
 import { developmentEnvironment, signDevelopmentHelper } from "./ctld-signed.mts";
 import { runBuildCommand, type BuildCommandRunner } from "./build-command.mts";
 import { ensurePrivateDirectory } from "./signed-runtime.mts";
@@ -83,7 +84,8 @@ export async function buildDesktopApp(
   await ensurePrivateDirectory(checkout);
   const cache = join(checkout, "cargo");
   await ensurePrivateDirectory(cache);
-  const build_env = { ...env, CARGO_TARGET_DIR: cache };
+  const worker = await nativeVpnWorker(workspace, workspace, native, cache, env, run);
+  const build_env = { ...env, CARGO_TARGET_DIR: cache, CTL_BUNDLE_VPND: worker };
   const windows = native.endsWith("-pc-windows-msvc");
   console.error("Building native desktop services…");
   const daemons = await build(["--target", native], workspace, build_env);

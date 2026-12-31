@@ -14,11 +14,9 @@ export function VpnSetup({ provider }: { provider: VpnProvider }) {
   const { t } = useLocale();
   return <details className="vpn-setup">
     <summary>{t("vpn.engine_help")}</summary>
-    {isWindowsClient() ? <p>{t("vpn.engine_windows")}</p> : null}
-    {provider === "tailscale" ? <p>{t("vpn.tailscale_setup")}</p> : <>
-      <p>{t("vpn.engine_note")}</p>
-      <code>./docker/{provider}/run.sh build</code>
-    </>}
+    <p>{t("vpn.engine_note")}</p>
+    {provider === "openconnect" && isWindowsClient() ? <p>{t("vpn.engine_windows")}</p> : null}
+    {provider === "tailscale" ? <p>{t("vpn.tailscale_setup")}</p> : null}
   </details>;
 }
 
@@ -52,7 +50,7 @@ export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoin
   const provider = runtime?.provider ?? connection?.provider ?? "openconnect";
   const saved = connection?.provider === "tailscale" || connection?.provider === "openvpn" ? null : connection;
   const hostname = runtime?.hostname ?? (connection?.provider === "tailscale" ? connection.hostname : null);
-  // A previous loopback port can be reassigned while the engine is unreachable.
+  // A previous loopback port can be reassigned while the broker is unreachable.
   const endpoint = can_copy ? runtime?.endpoint : null;
   const vpn_url = vpnServer(runtime?.vpn_url ?? saved?.url)?.origin;
   const username = runtime?.username ?? saved?.username;

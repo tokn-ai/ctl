@@ -18,6 +18,8 @@ pub mod stdio;
 pub mod tailscale;
 pub mod vpn;
 mod vpn_config;
+#[doc(hidden)]
+pub mod vpnd;
 #[cfg(any(windows, test))]
 pub mod wsl;
 pub use vpn_config::{VpnConnection, VpnProvider, VpnSettings};

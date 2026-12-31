@@ -16,7 +16,7 @@ platform is Unix, even when the client runs on Windows.
 | Windows shell profiles | Command Prompt by default, Windows PowerShell, pwsh, WSL and MinGW Bash | The terminal fixture starts each profile. WSL requires `-IncludeWsl` |
 | Built-in `local-wsl` | A separate Windows terminal daemon launches the default WSL distribution | Host enumeration, plus session isolation and Linux splits with `-IncludeWsl` |
 | Local `ctl task` | Named-pipe transport, background Job Objects and managed ConPTY tasks | Auto-start, lifecycle, logs, recovery and descendant cleanup |
-| Local `ctld` | Owner-only named pipe, daemon lifecycle and available local VPN services | Detached startup, status without a container engine, cooperative restart/stop and pipe reuse |
+| Local `ctld` | Owner-only named pipe, daemon lifecycle and available local VPN services | Detached startup, passive VPN status, cooperative restart/stop and pipe reuse |
 | Local desktop app and `ctlup install app` | Portable per-user x64 and ARM64 installs, with bundled native daemons | Native build, ZIP validation, install, and repair in disposable homes |
 | Local SSH forwards | ctld owns loopback listeners and native OpenSSH connections | Authenticated binary transfers, configuration aliases and proxies, enable/update/disable, failure isolation and owner cleanup |
 | Remote ctmux | `ctl-agent.exe connect` routes to `ctmuxd.exe` | Authenticated loopback auto-start, reconnect and both destination selectors |
@@ -142,12 +142,9 @@ supports inspection, cooperative restart and confirmed stop. Windows removes the
 handles close; startup uses an exclusive first pipe instance rather than
 filesystem socket cleanup.
 
-Optional local VPN dependencies are discovered when needed. Missing container
-engines produce discovery diagnostics without preventing daemon startup or
-status requests. The native daemon suite starts `ctld.exe` detached with an empty
-program search path, checks repeated VPN status requests and platform-specific
-SSH diagnostics, then restarts the owner and reuses its pipe name. Actual VPN
-connectivity still requires a supported container engine and configuration.
+The native daemon suite starts `ctld.exe` detached with an empty program
+search path, checks repeated passive VPN status requests and platform-specific
+SSH diagnostics, then restarts the owner and reuses its pipe name.
 A separate CLI smoke fixture verifies passive status/list operations, a restart
 dry run, owner replacement through `ctl components restart ctld`, VPN
 status after reconnecting to the successor, and graceful, idempotent
@@ -155,28 +152,18 @@ status after reconnecting to the successor, and graceful, idempotent
 confirmations. The fixture isolates its helper executable, endpoint, host catalog
 and VPN profile selections from other daemon owners.
 
-### Local VPN container engines
+### Local VPN workers
 
-Windows `ctld` checks the native Docker and Podman clients on the absolute
-search path first. If neither can list containers, it tries Docker and Podman
-through `wsl.exe --cd ~ --exec` in the default distribution. WSL engine
-commands use the Linux search path alone so repeated status checks avoid
-searching mounted Windows directories. This leaves the Windows environment,
-native clients and interactive WSL shells unchanged. These probes run in
-the background. Once a probe succeeds, the daemon keeps that engine for
-inventory, startup, heartbeats and identity cleanup. Failed searches can be
-retried after starting an engine. Restart `ctld` to select a different engine.
-Component status and restart checks count local leases without waking WSL.
+The Windows daemon starts a background `vpnd.exe` for OpenVPN and Tailscale.
+OpenConnect runs `vpnd-wsl` in the default WSL distribution through
+`wsl.exe --cd … --exec` with redirected pipes. This Windows-owned worker
+needs WSL loopback forwarding and no Linux helper install. The separate
+**Local WSL** host uses its own Linux agent and daemon for VPN operations.
+Status and component checks never launch a worker or wake WSL.
 
-A Windows-owned VPN can use a WSL container engine without installing a Linux
-helper. The separate Local WSL VPN controls still use the Linux agent and
-daemon. For OpenConnect and OpenVPN, build the image in the chosen engine's
-image store. The published SOCKS port must be reachable on Windows loopback.
-
-The optional `vpn_engine::tests::wsl_engine_supports_managed_vpn_inventory`
-test checks inventory, including provider status for managed containers,
-and a missing-container lookup against a real WSL engine.
-It does not create a container or start a VPN.
+The Windows broker owns a Job Object for each worker. A closed parent pipe
+also ends the session during setup or login. See [managed VPNs](vpn.md)
+for worker deployment and Credential Manager storage.
 
 ## Windows local SSH forwards
 

@@ -76,8 +76,9 @@ The fixture audit keeps real files for these reasons:
 | CLI remote repair/VPN, daemon lifecycle, local component import | Exercise real installed archive contents or executable selection. |
 | Docker forced command | Change executable permissions to verify rejection. |
 
-Ordinary SSH/SCP, remote VPN, agent restart, container-engine, and Tailscale
-watchdog fake commands use immutable launchers. Data-only copies (registry JSON,
+Ordinary SSH/SCP, remote VPN and agent restart fake commands use immutable
+launchers. The managed VPN lifecycle fixture holds the process guard while
+launching its private worker and broker. Data-only copies (registry JSON,
 Keychain revision records, archive validation bytes) are not executable fixtures.
 The bundle-download fake `gh` already uses an immutable `/bin/sh` launcher.
 

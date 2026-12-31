@@ -27,7 +27,7 @@ $fixtureEnvironment = @{
   USERPROFILE = Join-Path $fixtureRoot 'profile'
   LOCALAPPDATA = Join-Path $fixtureRoot 'local'
   APPDATA = Join-Path $fixtureRoot 'roaming'
-  # Missing Docker/Podman must not prevent owner startup or status requests.
+  # Passive inventory must not depend on any executables from PATH.
   PATH = Join-Path $fixtureRoot 'empty-path'
 }
 
@@ -129,8 +129,8 @@ try {
 
   $inventory = Invoke-Ctl -Arguments @('vpn', 'list', '--json')
   Assert-EmptyVpnInventory $inventory
-  if (-not $inventory.supports_multiple -or @($inventory.discovery_warnings).Count -eq 0) {
-    throw 'VPN status did not reach the native owner and report its missing container engine'
+  if (-not $inventory.supports_multiple -or @($inventory.discovery_warnings).Count -ne 0) {
+    throw 'A running owner should report an empty VPN registry without discovery warnings'
   }
 
   Write-Host 'Checking owner-pinned Windows ctld restart through ctl'

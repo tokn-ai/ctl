@@ -23,6 +23,51 @@ use tokio_rustls::{
 
 type Stream = BufReader<TlsStream<TcpStream>>;
 
+#[tokio::test]
+async fn managed_broker_eof_cancels_an_in_progress_login() {
+  use std::process::Stdio;
+  let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let frame = serde_json::json!({
+    "settings": {
+      "provider":"openconnect", "url":format!("https://{}", gateway.local_addr().unwrap()),
+      "username":"fixture", "password":"private-marker"
+    },
+    "identity":null
+  });
+  let mut worker = ctl_core::process::background_command(env!("CARGO_BIN_EXE_vpnd"))
+    .arg("--managed")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
+  let mut input = worker.stdin.take().unwrap();
+  input
+    .write_all(format!("{frame}\n").as_bytes())
+    .await
+    .unwrap();
+  let (mut connection, _) = timeout(Duration::from_secs(10), gateway.accept())
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(connection.read_u8().await.unwrap(), 22); // TLS handshake
+  drop(input);
+  let status = timeout(Duration::from_secs(5), worker.wait()).await;
+  if status.is_err() {
+    let _ = worker.kill().await;
+  }
+  assert!(
+    status
+      .expect("worker did not stop after parent EOF")
+      .unwrap()
+      .success()
+  );
+  let result = worker.wait_with_output().await.unwrap();
+  assert_eq!(result.stdout, b"");
+  assert!(!String::from_utf8_lossy(&result.stderr).contains("private-marker"));
+}
+
 fn gateway() -> (TlsAcceptor, String) {
   let rcgen::CertifiedKey { cert, key_pair } =
     rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();

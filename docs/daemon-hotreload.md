@@ -168,7 +168,7 @@ and [Linux execve](https://www.man7.org/linux/man-pages/man2/execve.2.html).
 | --- | --- | --- |
 | Private SSH transport | External OpenSSH master; stable target-derived mux path and ctld-held local mux-client lease | Same master, lease FD, mux socket identity, endpoint policy, and connection correlation |
 | Shared SSH master | External master plus optional ctld-held anchor pipe | Preserve anchor FD and lifetime semantics |
-| VPN tunnel and SOCKS sessions | Shared Docker/Podman container with renewed interest | Same immutable container ID and uninterrupted acknowledged heartbeat interest |
+| VPN tunnel and SOCKS sessions | Broker-owned vpnd worker | Same worker, control pipes and Tailscale identity lock |
 | Private and shared Unix TCP forwards | Ctld TCP listeners, OpenSSH mux channels, pipes and async copy tasks | Preserve definitions, last use, listener and channel descriptors, buffered bytes, offsets and half-close state |
 | Proxy routes | Separate long-lived processes running ctld code | Coordinated helper exec; unsupported old helpers cause refusal |
 | Native authorization | Ctld-owned Objective-C LAContext | Do not pretend it survived; require fresh authorization for later protected reads |
@@ -177,7 +177,7 @@ and [Linux execve](https://www.man7.org/linux/man-pages/man2/execve.2.html).
 | Client IPC/attachments | Daemon request and attachment tasks | Automatic reconnection with safe transport supersession |
 
 Ctld's [shutdown path](../ctl/daemon/src/lib.rs) aborts request tasks, cancels
-forwards, shuts down VPN renewal and shared relays, and drops anchors/listeners.
+forwards, stops VPN workers and shared relays, and drops anchors/listeners.
 The existing [ctld lifecycle](../ctl/daemon/src/lifecycle.rs) transfers a restart
 request to this destructive owner loop. Private master startup uses
 `ssh -f -M -N` and `ControlPersist=300`. A committed private master retains one
@@ -187,13 +187,11 @@ dropping it restores the finite orphan timeout. [Shared anchors](../ctl/daemon/s
 hold a remote `cat` channel open. Closing an anchor changes lifetime policy even
 when other channels temporarily keep the master alive.
 
-VPN [renewal](../ctl/daemon/src/vpn_container.rs) runs every two seconds; current
-[heartbeat](../ctl/daemon/assets/vpn/heartbeat.sh) expiry defaults to 15 seconds.
-The [watchdog](../ctl/daemon/assets/vpn/watchdog.sh) terminates tunnel/SOCKS when
-all interests expire. Passive listing is not adoption and does not renew interest.
-Import must resume the same container, without settings/secret replay or an
-engine restart. A proven cutover deadline or temporary renewal by the verified
-new-code updater is needed; an assumed 15-second startup margin is insufficient.
+The [managed VPN worker](../ctl/daemon/src/vpnd.rs) exits when its broker
+closes stdin. Ordinary restart therefore ends tunnels. Any future live
+handoff must retain the process, both ends owned by the broker, partially read
+events, pending peer requests, the identity lock and Windows job ownership.
+Restarting from a saved profile cannot preserve an existing SOCKS stream.
 
 Ctmuxd's [cooperative restart](../ctmux/daemon/src/server.rs) calls `kill()` on
 every terminal and clears managed-task associations. Its [session runtime](../ctmux/daemon/src/session.rs)
@@ -257,7 +255,7 @@ the OS/adapter boundary, not complete daemon support.
 
 For ctld, preserve endpoint mappings and socket identities, correlations,
 ownership policy, private mux-client leases, shared anchors, forwarding definitions and active relay
-buffers, child identity, VPN descriptors/interests, and target pause/manual
+buffers, child identity, VPN worker handles, and target pause/manual
 disconnect/authentication-required state and generations. Quiesce resource-bearing
 operations at an exportable boundary; finish or refuse protected credential reads,
 credential mutations, per-attempt authentication work, and unsupported master/proxy
@@ -338,7 +336,7 @@ The staged operation should:
    mutations and park all readers/writers/waiters at acknowledged boundaries.
 3. Export bounded state through private, nonpersistent descriptors and an explicit
    FD-role manifest. Tokens and relay buffers are sensitive even without passwords.
-4. Establish safe VPN heartbeat coverage. Retain listeners, anchors, PTYs, pipes,
+4. Preserve the worker control pipes across transfer. Retain listeners, anchors, PTYs, pipes,
    resource sockets and lifetime lock through the exec boundary. No unrelated
    descriptor or secret belongs in the inheritance set.
 5. Exec without ordinary shutdown, killing children, EOF injection, or socket/FIFO
@@ -536,7 +534,7 @@ The inherited-FD/child adapter is a safety boundary. Startup must only claim
 descriptors from a verified handoff and check their correspondence with the
 saved state before starting workers.
 
-Ctld still needs checkpointable forwarding and helper streams, VPN interest
+Ctld still needs checkpointable forwarding and helper streams, VPN worker
 adoption, unchanged master identity, credential policy, and actual broker and
 helper image replacement before advertising hotreload.
 

@@ -30,7 +30,7 @@ impl From<ProfileError> for CommandErrorDto {
       ProfileError::Active(_) => "vpn_connection_active",
       ProfileError::InUse { .. } => "vpn_connection_in_use",
       ProfileError::HostsUnavailable => "vpn_hosts_unavailable",
-      ProfileError::HomeUnavailable => "vpn_storage_unavailable",
+      ProfileError::HomeUnavailable | ProfileError::Protection => "vpn_storage_unavailable",
       ProfileError::Unreadable | ProfileError::EncodingFailed | ProfileError::WriteFailed => {
         "vpn_storage_io"
       }
@@ -52,11 +52,11 @@ impl Repository {
   }
 
   pub(super) fn load(&self) -> CommandResult<VpnConnectionsSnapshot> {
-    Ok((&LockedProfiles::open(&self.profiles)?).into())
+    Ok((&LockedProfiles::load(&self.profiles)?).into())
   }
 
   pub(super) fn connection(&self, connection_id: &str) -> CommandResult<VpnConnection> {
-    LockedProfiles::open(&self.profiles)?
+    LockedProfiles::load(&self.profiles)?
       .find(connection_id)
       .cloned()
       .ok_or_else(not_found)

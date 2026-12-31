@@ -4,7 +4,7 @@ use std::process::Command;
 
 // Never inspect runtime configuration, credentials, environment files, user
 // data, or build output. Embedded scripts and skills are component sources.
-const COMPONENT_ROOTS: &[&str] = &["ctl", "ctmux", "task"];
+const COMPONENT_ROOTS: &[&str] = &["ctl", "ctmux", "task", "vpnd"];
 
 pub struct BuildIdentity {
   pub fingerprint: String,
@@ -54,10 +54,13 @@ fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
     } else if kind.is_file()
       && (path
         .extension()
-        .is_some_and(|extension| extension == "rs" || extension == "sh")
-        || path
-          .file_name()
-          .is_some_and(|name| name == "Cargo.toml" || name == "Cargo.toml.orig")
+        .is_some_and(|extension| matches!(extension.to_str(), Some("rs" | "sh" | "go" | "h")))
+        || path.file_name().is_some_and(|name| {
+          matches!(
+            name.to_str(),
+            Some("Cargo.toml" | "Cargo.toml.orig" | "go.mod" | "go.sum")
+          )
+        })
         || (path.extension().is_some_and(|extension| extension == "md")
           && path
             .components()

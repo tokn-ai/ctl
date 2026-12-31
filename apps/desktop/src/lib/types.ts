@@ -122,7 +122,7 @@ export interface CredentialRecord {
   credential_id: string;
   name: string;
   kind: "ssh_password" | "ssh_key_passphrase" | "ssh_credential" | "vpn_password" | "tailscale_sign_in" | "openvpn_profile";
-  storage: "keychain" | "vpn_settings" | "container_volume";
+  storage: "keychain" | "vpn_settings" | "vpn_host";
   target: string | null;
   account: string | null;
   created_at_ms: number | null;

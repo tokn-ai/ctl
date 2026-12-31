@@ -106,16 +106,15 @@ credential rows; they are not silently treated as verified identity entries.
   account for both identifiers. An old VPN item saved through a different daemon
   socket may need to be saved once using an updated helper before sharing works;
   its opaque identifier does not establish a safe association with another route.
-- OpenConnect password rows come from saved VPN profiles. Their storage location
-  is the private VPN settings file, not Keychain. The native response excludes
-  the password and strips user information, paths, and query parameters from the
-  displayed gateway URL.
-- OpenVPN rows identify profiles saved in the private VPN settings file.
-  Credential inspection omits the imported configuration, private keys and
-  login details. Protect both the settings file and the original `.ovpn` file.
-- Tailscale rows identify saved connections whose sign-in is managed in a
-  container volume. A saved connection alone does not prove that sign-in state
-  still exists; these rows explicitly leave that state unverified.
+- The [encrypted VPN catalog](vpn.md#credential-storage) protects OpenConnect
+  passwords and entire OpenVPN profiles. Its key lives in the system vault
+  or a private file on headless Linux. Opening VPN profiles may require
+  unlocking that store. The native response strips user information, paths
+  and query parameters from gateway URLs and omits passwords, configuration
+  files and private keys. Protect the original `.ovpn` file separately.
+- Tailscale rows identify saved connections. Each VPN host protects a
+  separate reusable device identity. Listing a profile does not verify
+  whether that host is still signed in.
 
 In the desktop app, **Import saved credential metadata** is an explicit action for entries saved
 before this metadata index existed. It requests macOS authorization to read their names and

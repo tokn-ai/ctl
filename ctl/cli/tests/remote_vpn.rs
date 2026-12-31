@@ -44,6 +44,7 @@ impl Fixture {
     )
     .unwrap();
     fs::set_permissions(path.join("vpns.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    ctl_core::vpn_vault::fixture_key(&path.join("vpns.json")).unwrap();
     Self(path)
   }
 

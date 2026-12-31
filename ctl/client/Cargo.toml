@@ -18,10 +18,11 @@ cli = ["dep:clap", "dep:comfy-table", "dep:rpassword"]
 
 [dependencies]
 base64.workspace = true
+chacha20poly1305 = "0.10.1"
 clap = { workspace = true, optional = true }
 comfy-table = { workspace = true, optional = true }
 ctl-bundle = { workspace = true, features = ["build-metadata"] }
-ctl-core = { workspace = true, features = ["executable", "presence", "background-job"] }
+ctl-core = { workspace = true, features = ["executable", "presence", "background-job", "vpn-vault"] }
 dirs.workspace = true
 glob.workspace = true
 serde.workspace = true

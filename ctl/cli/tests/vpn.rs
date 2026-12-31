@@ -15,6 +15,30 @@ use unicode_width::UnicodeWidthStr as _;
 
 const DISCONNECTED_TABLE: &str = "VPN ID  PROVIDER  STATE         SERVER  USERNAME  SOCKS5 ENDPOINT\n-       -         disconnected  -       -         -\n";
 
+fn protected_document(path: &std::path::Path) -> serde_json::Value {
+  let encoded = std::fs::read_to_string(path).unwrap();
+  let stored: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+  assert_eq!(stored["schema_version"], 3);
+  assert!(stored.get("connections").is_none());
+  for secret in [
+    "private-password",
+    "private-secret",
+    "private-token",
+    "private-openvpn",
+    "BEGIN CERTIFICATE",
+  ] {
+    assert!(!encoded.contains(secret));
+  }
+  serde_json::to_value(ctl_client::hosts::vpn_profiles::load(path).unwrap()).unwrap()
+}
+
+fn assert_protected(path: &std::path::Path, original: &[u8]) {
+  let plaintext: ctl_client::hosts::SavedVpnDocument = serde_json::from_slice(original).unwrap();
+  let current: ctl_client::hosts::SavedVpnDocument =
+    serde_json::from_value(protected_document(path)).unwrap();
+  assert!(current.connections == plaintext.connections);
+}
+
 struct Fixture {
   directory: PathBuf,
 }
@@ -26,6 +50,7 @@ impl Fixture {
       std::env::temp_dir().join(format!("vpn-{:08x}", uuid::Uuid::new_v4().as_fields().0));
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    ctl_core::vpn_vault::fixture_key(&directory.join("vpns.json")).unwrap();
     Self {
       directory: directory.canonicalize().unwrap(),
     }
@@ -1404,7 +1429,7 @@ async fn list_reads_saved_profiles_and_passively_checks_runtime_without_exposing
       assert!(lines[2].contains("Team VPN"));
       assert!(lines[2].contains("Tailscale"));
     }
-    assert_eq!(std::fs::read(fixture.profiles_path()).unwrap(), original);
+    assert_protected(&fixture.profiles_path(), &original);
     assert_no_daemon_contact(&listener).await;
   }
 }
@@ -1443,6 +1468,7 @@ async fn list_uses_the_desktop_catalog_path_by_default() {
   std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
   let path = directory.join("vpns.json");
   std::fs::rename(fixture.profiles_path(), &path).unwrap();
+  ctl_core::vpn_vault::fixture_key(&path).unwrap();
   let mut command = fixture.command(&["vpn", "list", "--json"]);
   command
     .env("HOME", &fixture.directory)
@@ -1465,7 +1491,7 @@ async fn list_uses_the_desktop_catalog_path_by_default() {
     }])
   );
   assert_no_profile_secrets(&output);
-  assert_eq!(std::fs::read(path).unwrap(), bytes);
+  assert_protected(&path, &bytes);
 }
 
 #[tokio::test]
@@ -1881,8 +1907,7 @@ async fn confirmed_remove_selects_saved_names_ids_or_picker_and_returns_only_rem
     );
     assert!(!transcript.contains("saved-private-secret"));
     assert!(!transcript.contains("saved-private-token"));
-    let document: serde_json::Value =
-      serde_json::from_slice(&std::fs::read(fixture.profiles_path()).unwrap()).unwrap();
+    let document: serde_json::Value = protected_document(&fixture.profiles_path());
     assert_eq!(document["connections"], serde_json::json!([remaining]));
     assert_eq!(
       std::fs::metadata(fixture.profiles_path())
@@ -2078,8 +2103,7 @@ async fn create_openconnect_in_a_terminal_masks_password_reprompts_and_only_save
   assert!(terminal.finish().success());
   let transcript = String::from_utf8_lossy(&terminal.transcript);
   assert!(!transcript.contains("new-pty-private-password"));
-  let value: serde_json::Value =
-    serde_json::from_slice(&std::fs::read(fixture.profiles_path()).unwrap()).unwrap();
+  let value: serde_json::Value = protected_document(&fixture.profiles_path());
   assert_eq!(value["schema_version"], 2);
   assert_eq!(value["connections"].as_array().unwrap().len(), 1);
   let profile = &value["connections"][0];
@@ -2119,8 +2143,7 @@ async fn create_tailscale_in_a_terminal_saves_provider_settings_without_contacti
   terminal.send("y");
   terminal.wait_for("VPN profile saved.");
   assert!(terminal.finish().success());
-  let value: serde_json::Value =
-    serde_json::from_slice(&std::fs::read(fixture.profiles_path()).unwrap()).unwrap();
+  let value: serde_json::Value = protected_document(&fixture.profiles_path());
   let original: serde_json::Value = serde_json::from_slice(&original).unwrap();
   assert_eq!(value["connections"].as_array().unwrap().len(), 2);
   assert_eq!(value["connections"][0], original["connections"][0]);
@@ -2206,8 +2229,7 @@ async fn create_openvpn_imports_a_profile_without_exposing_secrets_or_contacting
   assert_eq!(output["provider"], "openvpn");
   assert!(output["username"].is_null());
   assert!(output.get("config").is_none());
-  let document: serde_json::Value =
-    serde_json::from_slice(&std::fs::read(fixture.profiles_path()).unwrap()).unwrap();
+  let document: serde_json::Value = protected_document(&fixture.profiles_path());
   assert_random_profile_id(&document["connections"][0]);
   assert_eq!(document["connections"][0]["config"], config);
   assert_eq!(
@@ -2269,7 +2291,7 @@ async fn start_picker_reloads_current_settings_for_the_selected_stable_id() {
     request,
     ClientMessage::StartVpnConnection { connection } if connection == expected
   ));
-  assert_eq!(std::fs::read(fixture.profiles_path()).unwrap(), current);
+  assert_protected(&fixture.profiles_path(), &current);
 }
 
 #[tokio::test]
@@ -2436,7 +2458,7 @@ async fn start_selects_saved_name_or_id_and_sends_the_full_unchanged_profile() {
       request,
       ClientMessage::StartVpnConnection { connection } if connection == expected
     ));
-    assert_eq!(std::fs::read(fixture.profiles_path()).unwrap(), original);
+    assert_protected(&fixture.profiles_path(), &original);
   }
 }
 

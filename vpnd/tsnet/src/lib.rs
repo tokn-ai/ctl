@@ -30,6 +30,7 @@ pub struct Session(Arc<Handle>);
 /// A sign-in request or the first usable connection.
 pub enum Event {
   Login(String),
+  Approval,
   Ready(Node, Vec<IpAddr>),
 }
 
@@ -66,6 +67,7 @@ impl Session {
       "login" => Ok(Event::Login(
         String::from_utf8(response.data).map_err(io::Error::other)?,
       )),
+      "approval" => Ok(Event::Approval),
       "ready" => Ok(Event::Ready(
         Node(self.0.clone()),
         serde_json::from_slice(&response.data)?,
@@ -76,6 +78,16 @@ impl Session {
 }
 
 impl Node {
+  /// Read a snapshot from the embedded node for the managed status adapter.
+  ///
+  /// # Errors
+  /// Returns an error if the backend is no longer running or cannot reply.
+  pub async fn status(&self, peers: bool) -> io::Result<serde_json::Value> {
+    let address = if peers { "peers" } else { "" };
+    let response = request(Some(&self.0), c"status", address, &[]).await?;
+    Ok(serde_json::from_slice(&response.data)?)
+  }
+
   /// Resolve a peer name using the current `MagicDNS` index. Returns
   /// `None` only when the node permits a subsequent exit-node DNS query.
   ///

@@ -21,9 +21,9 @@ use crate::network::{Interface, Network};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-  config: Zeroizing<String>,
-  username: Option<String>,
-  password: Option<Zeroizing<String>>,
+  pub(super) config: Zeroizing<String>,
+  pub(super) username: Option<String>,
+  pub(super) password: Option<Zeroizing<String>>,
 }
 
 impl Profile {

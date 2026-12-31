@@ -48,9 +48,8 @@ live version.
 Each supported daemon row offers **Restart**, with a replacement check and an
 impact confirmation. The replacement's build and protocols are verified afterward.
 
-- `ctld` stops its owned port forwards, releases its VPN heartbeat interests, and
-  can interrupt SSH connections. A shared VPN remains available while another
-  daemon keeps it alive, then expires after its heartbeat timeout. Surviving SSH
+- `ctld` stops its owned port forwards and VPN workers and
+  can interrupt SSH connections. Surviving SSH
   masters can be reused after restart.
   Saved VPN profiles and Tailscale identities remain available for reconnecting.
 - Local and remote `ctmuxd` restarts end all of that daemon's terminal sessions,
@@ -72,24 +71,22 @@ helper and does not install a newer build.
 ## VPN connections
 
 Open **VPN** in the sidebar and choose **Add connection**. You can save a new
-OpenConnect or OpenVPN profile even when the container engine is offline.
-To connect, start Docker or Podman on the machine running the VPN, using the
-same account and engine as `ctld`. Run the build command for your provider
-from a ctl source checkout on that machine. Expand **Container setup** to find it.
+OpenConnect or OpenVPN profile offline. Expand **How this VPN runs** for
+platform details. See [managed VPNs](../../docs/vpn.md) for upgrades, host
+requirements and credential storage.
 
 | Provider | Profile settings | Setup on the VPN machine |
 | --- | --- | --- |
-| [OpenConnect](../../docker/openconnect/README.md) | Enter the Array Networks HTTPS server, username and password. Choose the authentication method and an optional SSH connectivity check under **Advanced options**. | `./docker/openconnect/run.sh build` |
-| [OpenVPN](../../docker/openvpn/README.md) | Import a self-contained TLS client `.ovpn` file up to 24 KiB. Include certificates and keys inline. The editor checks the file before requesting any separate login. | `./docker/openvpn/run.sh build` |
-| [Tailscale](../../docker/tailscale/README.md) | Set an optional device name and choose whether to accept subnet routes. Sign in before saving. | The engine downloads the pinned image on first use. Each VPN machine keeps its own device identity in a volume. |
+| OpenConnect | Enter the Array Networks HTTPS server, username and password. Choose the authentication method and an optional SSH connectivity check under **Advanced options**. | Windows uses the default WSL distribution. Linux and macOS run directly. |
+| OpenVPN | Import a self-contained TLS client `.ovpn` file up to 24 KiB. Include certificates and keys inline. The editor checks the file before requesting any separate login. | Runs natively with the bundled worker. |
+| Tailscale | Set an optional device name and choose whether to accept subnet routes. Sign in before saving. | Each host maintains a separate encrypted tsnet identity for each profile. |
 
 ### Connect and recover
 
 - The switch and activity dot show connections held by the local daemon.
-  Turning the switch off releases that connection. The proxy can keep running
-  for about 15 seconds or longer if another daemon uses it. Switch the profile
-  back on to join a compatible running proxy or start a new one. Closing the app
-  leaves `ctld` running. A profile remains available after container removal.
+  Turning the switch off ends its `vpnd` worker. Turning it back on starts
+  a new worker. Closing the app leaves `ctld` and active workers running.
+  Restarting the daemon ends its VPNs.
 - For Tailscale, choose **Sign in with Tailscale**, finish in the browser,
   check the account and tailnet, then choose **Save connection**. Use **Open
   browser** to try again. If your tailnet requires device approval, wait for
@@ -97,17 +94,17 @@ from a ctl source checkout on that machine. Expand **Container setup** to find i
   connection name and save again. The signed-in device and subnet settings
   stay the same. A failed save keeps the signed-in draft available. Cancel releases
   it and removes its unused local identity when safe. If **VPN cleanup pending**
-  appears, wait for the container to stop and choose **Retry cleanup**.
+  appears, wait for the connection to stop and choose **Retry cleanup**.
   Closing the dialog retries cleanup in the background for up to 25 seconds.
 - Select a profile name to see details below the list. Press Enter on the name
   to move into the details, then Escape to return. For profiles that also run on
   gateways, **This device** identifies the local settings. Copy the current
   SOCKS5 endpoint only when connected. Its loopback port can change. Applications
-  using the proxy follow the container's routes. System routes stay unchanged.
+  using the proxy follow the VPN's routes. System routes stay unchanged.
 - **Status unavailable** means the latest check could not verify the connection.
-  Check the engine and refresh VPN status. If a provider or targeted disconnect
-  requires a newer daemon, update the components where the VPN runs. Rebuild
-  a missing or incompatible image there, then try connecting again.
+  Refresh VPN status and check `ctld` on the selected host. If a provider
+  or targeted disconnect requires a newer daemon, update that host's
+  components and reconnect.
 
 ### Use a VPN in an SSH route
 
@@ -115,7 +112,7 @@ Select the profile in **Connect through**. A first VPN step runs locally.
 A VPN immediately after an SSH hop runs under that hop's account. Connecting
 the host prepares the route in order and sends the selected settings over
 SSH. The remote SOCKS5 endpoint belongs to the gateway. Cancelling the SSH
-attempt leaves shared VPNs running.
+attempt leaves active VPNs running.
 
 For a remote VPN, find **VPN on gateways** in the profile details or open the
 host's route editor. Choose **Check VPN status** for the intended gateway.
@@ -134,13 +131,13 @@ methods. **Open tabs** shows the routes those tabs opened with, which may differ
 from the current settings. Disconnect remote instances you no longer need
 before changing the routes. Use the connection's actions menu to edit or
 delete. Both require a complete local status check and a stopped local
-container. To delete, first replace or remove the profile from every saved
+connection. To delete, first replace or remove the profile from every saved
 host method, including alternatives. Deleting the profile leaves Tailscale
-volumes and device registrations intact.
+identities and device registrations intact.
 
-The CLI and app share the private `vpns.json` settings file. `CTL_VPNS_PATH`
-selects another file. Protect it and imported files as secrets. They can
-contain passwords and private keys. The app reads saved profile metadata
+The CLI and app share the encrypted `vpns.json` settings file. `CTL_VPNS_PATH`
+selects another file. Keep the adjacent `.key` file and original credential
+store available. Protect any original imports as secrets. The app reads profile metadata
 without returning stored passwords or OpenVPN file contents to the editor.
 Leaving the OpenConnect password blank while editing keeps it. Importing an
 OpenVPN file with inline login details replaces separate credentials. Choose
@@ -314,7 +311,7 @@ Existing WebView host settings migrate automatically after a successful disk wri
 and connected local Tailscale VPNs in Add host, Connect host, New shell, and
 Add existing session. Managed devices show the saved VPN name. Select one and
 choose the SSH user to connect through that VPN automatically. On Windows, a
-managed container in WSL works without a separate Windows Tailscale installation.
+native managed worker provides discovery without a separate Tailscale installation.
 Connecting or disconnecting a local profile refreshes the device list. Discovery
 does not block workspace startup, contact remote SSH servers, or save discovered
 definitions. A device enters the sidebar after connection or when it has remembered

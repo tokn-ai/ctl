@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/netip"
+	"time"
 )
 
 // Operations run on Go goroutines. Closing a socket interrupts outstanding
@@ -15,6 +18,25 @@ func request(resource io.Closer, method, address string, data []byte) (result, e
 		return result{resource: n}, err
 	case "next":
 		return resource.(*node).next()
+	case "status":
+		n := resource.(*node)
+		ctx, cancel := context.WithTimeout(n.ctx, 3*time.Second)
+		defer cancel()
+		status := n.client.StatusWithoutPeers
+		if address == "peers" {
+			status = n.client.Status
+		}
+		s, err := status(ctx)
+		if err != nil || s.BackendState != "Running" {
+			return result{}, net.ErrClosed
+		}
+		// Status stays inside the worker. Only the selected local fields
+		// or validated peer DTOs can leave the process.
+		data, err := json.Marshal(s)
+		if len(data) > 32<<20 {
+			return result{}, io.ErrShortBuffer
+		}
+		return result{data: data}, err
 	case "lookup":
 		return resource.(*node).lookup(address)
 	case "dns":

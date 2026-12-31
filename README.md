@@ -43,7 +43,7 @@ It routes to separate skills that can also be used independently:
 - [ctl-session](ctl/cli/skills/ctl-session/SKILL.md) (`ctl skill ctl-session`): persistent shells, sessions, and panes.
 - [ctl-task](ctl/cli/skills/ctl-task/SKILL.md) (`ctl skill ctl-task`): managed tasks and reusable local definitions.
 - [ctl-port](ctl/cli/skills/ctl-port/SKILL.md) (`ctl skill ctl-port`): daemon-owned local SSH forwards.
-- [ctl-vpn](ctl/cli/skills/ctl-vpn/SKILL.md) (`ctl skill ctl-vpn`) manages OpenConnect, OpenVPN and Tailscale containers locally or over SSH.
+- [ctl-vpn](ctl/cli/skills/ctl-vpn/SKILL.md) (`ctl skill ctl-vpn`) manages OpenConnect, OpenVPN and Tailscale connections locally or over SSH.
 
 ## Package names
 
@@ -94,7 +94,7 @@ on every platform, independently of the desktop bundle identifier:
 | --- | --- |
 | `hosts.json` | Hosts shared by the CLI and desktop |
 | `workspace.json` | Desktop sessions, tabs, and presentation state |
-| `vpns.json` | Saved VPN profiles |
+| `vpns.json` and `vpns.json.key` | [Encrypted VPN profiles and key reference](docs/vpn.md#credential-storage) |
 | `keybindings.json` | Desktop keyboard shortcuts |
 | `ctmux/config.json` | TUI selection settings and optional history disk limits shared by the desktop app and `ctl shell` |
 | `tasks.json` | Global reusable task definitions |
@@ -106,7 +106,7 @@ Set either variable in the launch environment of the CLI or desktop:
 
 | Variable | Scope |
 | --- | --- |
-| `CTL_DATA_DIR` | Full local storage root. A fresh directory has independent settings, installations, caches, histories, task state, VPN container namespace, and daemon endpoints. Keep this variable set when running binaries from its `bin/` directory. |
+| `CTL_DATA_DIR` | Full local storage root. A fresh directory has independent settings, installations, caches, histories, task state, VPN identities, and daemon endpoints. Keep this variable set when running binaries from its `bin/` directory. |
 | `CTL_CONFIG_DIR` | Settings only. Redirects the desktop layout, saved hosts and VPN profiles, keybindings, TUI settings, client history limits, global task definitions, and update channel. Shares the selected data root's installations, history, and daemons. |
 
 Configuration checks `CTL_CONFIG_DIR`, then `CTL_DATA_DIR`, then the default.
@@ -727,8 +727,8 @@ gateways into `hosts.json`, preserving their IDs and a backup of the workspace.
 Online devices from the installed Tailscale client and connected local Tailscale
 VPNs appear under **Tailscale · Virtual** in Add host, Connect host, New shell,
 and Add existing session. A managed device shows its VPN name. Selecting it
-automatically routes SSH through that profile. This works with a Windows daemon
-using Docker or Podman in WSL without installing Tailscale on Windows.
+automatically routes SSH through that profile. On Windows the native worker
+provides managed discovery without a separate Tailscale installation.
 Managed discovery requires `ctld 1.5.23`. It runs in the background and keeps
 devices in memory until customized or explicitly saved. Unused devices stay
 out of the main sidebar. Online and Offline reflect Tailscale status. Connected
@@ -1189,10 +1189,14 @@ adopted or cancelled across those registries.
 
 ## Managed VPN
 
-Manage OpenConnect, OpenVPN and Tailscale containers through `ctld`. These
-commands run VPNs locally by default. To manage one on an SSH gateway, use
-`ctl --host GATEWAY vpn list`, `start` or `stop`. Set up Docker or Podman and the
-provider image on that gateway under the account running the VPN.
+Manage OpenConnect, OpenVPN and Tailscale through `ctld`. It starts one
+`vpnd` per connection, with a loopback SOCKS5 endpoint. For a VPN on an SSH
+gateway use `ctl --host GATEWAY vpn list`, `start` or `stop`. Release bundles
+include the workers. On Windows only OpenConnect needs WSL.
+
+See [setup, migration and credential storage](docs/vpn.md) before upgrading.
+Existing profiles are encrypted on first load. Sign in once to enroll your
+Tailscale device on each host.
 
 ```sh
 ctl vpn create
@@ -1209,22 +1213,18 @@ password input and saves the profile privately to
 select another file. Creation works offline. Cancelling leaves the file unchanged.
 
 `list` combines saved VPN profiles from `~/.tokn/ctl/vpns.json` with local
-connections and compatible shared containers. It prints name, provider, state,
-server or tailnet, username, SOCKS5 endpoint, and VPN ID. When any displayed VPN
-is shared, a USE column distinguishes `owned` from `shared`; `owned` means the
-selected daemon holds heartbeat interest. Profiles stay visible after their
-containers are removed. The daemon probe is passive:
-list never starts `ctld` or acquires heartbeat interest. A saved profile without
-a runtime connection is disconnected only when inventory is complete; otherwise
-its state is unavailable. Runtime connections without a saved profile also appear.
+connections. It prints name, provider, state, server or tailnet, username, SOCKS5
+endpoint and VPN ID. Listing never starts `ctld` or a VPN. A saved profile with
+no runtime connection appears disconnected when inventory is complete and
+unavailable when the daemon cannot be checked. Runtime connections without a saved profile also appear.
 
 `start NAME_OR_ID` connects an existing saved profile, starting `ctld` when
 needed. An exact stable `connection_id` takes precedence over a name; names must
 match exactly and identify a single profile. Use the ID from `list` when names
-are duplicated. Start reads saved credentials privately and reuses a compatible
-container or recreates it when missing. To recover after container removal, run
-`start` again and use the newly reported SOCKS5 endpoint. Omitting the selector
-opens a profile picker in an interactive terminal; scripts must supply it.
+are duplicated. Start reads the protected credentials and reuses an existing
+connection on this broker or launches a new worker. After a restart, connect
+again and use the newly reported SOCKS5 endpoint. Omitting the selector opens
+a profile picker in an interactive terminal. Scripts must supply it.
 
 Tailscale prints a browser sign-in link when needed. Starting the same saved
 profile retains its device identity and login. The creation questionnaire asks
@@ -1242,12 +1242,8 @@ fields, and discovery warnings. If the saved catalog
 cannot be read, runtime entries remain available with `profile_warnings`.
 Saved metadata excludes passwords, OpenVPN configuration contents, and URL
 credentials, paths, queries, and fragments. Start launches `ctld` if needed.
-Stop releases that daemon's heartbeat interest. A shared container remains
-available while another daemon uses it, then exits after the final heartbeat
-expires. See the [OpenConnect setup](docker/openconnect/README.md) or the
-[OpenVPN setup](docker/openvpn/README.md) for building an image and creating a
-saved profile. The [Tailscale guide](docker/tailscale/README.md) covers browser
-sign-in and persistent container state.
+Stop ends the selected worker and its proxy. It leaves `ctld` and unrelated
+connections running.
 
 To delete a saved profile, run:
 
@@ -1261,9 +1257,8 @@ confirmation, defaulting to No. There is no `--yes` bypass. Cancelling makes no
 changes and skips the daemon check. Stop unneeded remote instances on their
 gateways while those routes are available. Remove or replace references in
 all saved host methods, including alternatives. Deletion requires readable
-host settings, complete local inventory and a stopped local VPN. Wait for its
-container to exit after the last daemon releases it. Removal retains Tailscale
-identity volumes and never starts or stops a daemon or VPN.
+host settings, complete local inventory and a stopped local VPN. Removal retains the
+Tailscale device identity and never starts or stops a daemon or VPN.
 
 ## Managed tasks
 

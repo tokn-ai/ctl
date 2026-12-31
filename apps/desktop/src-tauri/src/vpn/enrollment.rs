@@ -338,8 +338,7 @@ impl Enrollment {
     if incomplete {
       status.status_unavailable = true;
       status.auth_url = None;
-      status.message =
-        Some("Tailscale container status is unavailable. Refresh to check it again.".into());
+      status.message = Some("Tailscale status is unavailable. Refresh to check it again.".into());
     } else if state.lifecycle == Lifecycle::Draft
       && !status.status_unavailable
       && let Err(released) = super::require_start_lease(&status)
@@ -449,7 +448,7 @@ impl Enrollment {
       })
       .await?;
     if !lock(&self.state).dispatched {
-      // Capability checks and validation do not create a container or identity.
+      // Capability checks and validation do not start a worker or create an identity.
       // Closing their error state must not bootstrap an owner or invoke an API
       // that the preflight already established is unsupported.
       return Ok(());
@@ -468,18 +467,17 @@ impl Enrollment {
     {
       return Err(CommandErrorDto::new(
         "vpn_cleanup_pending",
-        "The VPN connection was released, but container inventory is unavailable. Retry cancellation once its status can be checked.",
+        "VPN status is unavailable. Retry cancellation when ctld can verify that this VPN has stopped.",
       ));
     }
     if inventory.connections.iter().any(|status| {
       matches_connection(status, &self.connection.connection_id)
         && (status.running || status.state != VpnState::Stopped)
     }) {
-      // Releasing our heartbeat does not stop a container kept alive elsewhere.
-      // Keep the draft registered and its identity intact until passive expiry.
+      // Wait for shutdown, including any shared connection on an older broker.
       return Err(CommandErrorDto::new(
         "vpn_cleanup_pending",
-        "The VPN connection was released, but its shared container is still running. Wait for it to expire, then retry cancellation to remove the unsaved identity.",
+        "This Tailscale connection is still running. Wait for it to stop, then retry cancellation to remove the unsaved identity.",
       ));
     }
     self.runtime.forget(&self.connection.connection_id).await
@@ -490,9 +488,9 @@ async fn retry_closed_enrollment(
   entries: &Mutex<HashMap<String, Arc<Enrollment>>>,
   enrollment: &Arc<Enrollment>,
 ) {
-  // Let the watchdog expire our released heartbeat before trying identity removal.
+  // Older brokers can take longer to release a shared connection.
   // The process may exit before this best-effort task finishes; preserving the
-  // identity is safer than removing a shared container or an interrupted save.
+  // identity is safer than removing a connection that is still active or being saved.
   let _ = tokio::time::timeout(CLOSED_WINDOW_CLEANUP_DEADLINE, async {
     tokio::time::sleep(CLOSED_WINDOW_CLEANUP_GRACE).await;
     loop {

@@ -37,7 +37,7 @@ pub enum CredentialKind {
 pub enum CredentialStorage {
   Keychain,
   VpnSettings,
-  ContainerVolume,
+  VpnHost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

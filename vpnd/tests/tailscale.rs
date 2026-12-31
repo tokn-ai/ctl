@@ -29,7 +29,8 @@ fn embedded_tsnet_with_local_control_and_peer() {
       "-mod=readonly",
       "-tags=ts_omit_logtail",
       "-count=1",
-      "-timeout=4m",
+      // Allow for repeated sign-ins and state-file restarts on Windows shares.
+      "-timeout=6m",
       ".",
     ])
     .status()

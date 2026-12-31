@@ -2,7 +2,10 @@ module github.com/tokn-ai/ctl/vpnd/tsnet
 
 go 1.27.4
 
-require tailscale.com v1.106.8
+require (
+	golang.org/x/net v0.62.0
+	tailscale.com v1.106.8
+)
 
 require (
 	9fans.net/go v0.0.8-0.20250307142834-96bdba94b63f // indirect
@@ -88,7 +91,6 @@ require (
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/exp/typeparams v0.0.0-20260811152304-ee035b5b010f // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

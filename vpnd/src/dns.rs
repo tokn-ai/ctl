@@ -14,6 +14,29 @@ use tokio::time::timeout;
 
 use crate::network::Packets;
 
+fn request(name: &Name, kind: RecordType) -> Message {
+  let mut message = Message::query();
+  message.metadata.recursion_desired = true;
+  message.add_query(Query::query(name.clone(), kind));
+  message
+}
+
+#[cfg(feature = "tailscale")]
+pub async fn lookup_exit(node: &vpnd_tsnet::Node, host: &str) -> Result<Vec<IpAddr>> {
+  let mut name = Name::from_ascii(host)?;
+  name.set_fqdn(true);
+  let query = async |kind| -> Result<Vec<IpAddr>> {
+    let message = request(&name, kind);
+    let reply = node.query_dns(&name.to_ascii(), &message.to_vec()?).await?;
+    answers(&message, &Message::from_vec(&reply)?)
+  };
+  let (v4, v6) = tokio::join!(query(RecordType::A), query(RecordType::AAAA));
+  let mut addresses = v4.unwrap_or_default();
+  addresses.extend(v6.unwrap_or_default());
+  ensure!(!addresses.is_empty(), "no usable exit node DNS answers");
+  Ok(addresses)
+}
+
 pub async fn lookup(network: &Packets, host: &str, servers: &[IpAddr]) -> Result<Vec<IpAddr>> {
   let mut name = Name::from_ascii(host)?;
   name.set_fqdn(true);
@@ -40,9 +63,7 @@ async fn query(
   {
     return Vec::new();
   }
-  let mut request = Message::query();
-  request.metadata.recursion_desired = true;
-  request.add_query(Query::query(name.clone(), kind));
+  let request = request(name, kind);
   for &ip in servers.iter().take(3) {
     let exchange = exchange(network, SocketAddr::new(ip, 53), &request);
     if let Ok(Ok(answer)) = timeout(Duration::from_secs(2), exchange).await {

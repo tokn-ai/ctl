@@ -108,10 +108,20 @@ Run interactively to receive a sign-in URL on stderr. For unattended login, supp
 
 Without a state file the node is ephemeral. Set `state_file` to an absolute path in a private, dedicated directory to reuse the identity. On Unix the file must have permissions `0600` and a single hard link. On Windows, state updates on `\\wsl.localhost` and `\\wsl$` use a same-directory rename because those shares lack Windows file replacement support. Only one process should use each file. Keep it separate from other Tailscale installations.
 
-The proxy can reach peer IP addresses, short MagicDNS names and full peer DNS names. Set `accept_routes` to `true` to also use subnet routes accepted by the node. Unknown names and destinations outside the permitted routes fail closed. The proxy does not send arbitrary DNS requests through the host resolver, configure an exit node or expose the Tailscale LocalAPI.
+By default the proxy can reach peers by Tailscale IP, short MagicDNS name or full DNS name. Set `accept_routes` to `true` to also use approved subnet routes. This setting is independent of exit node selection. The daemon keeps the Tailscale LocalAPI private.
+
+To send internet traffic from SOCKS clients through an [approved exit node](https://tailscale.com/docs/features/exit-nodes/use), add `"exit_node": "office-gateway"` to the profile.
+
+| `exit_node` value | Behavior |
+| --- | --- |
+| Omitted or `""` | Disable exit routing, including when restarting with a saved identity. |
+| `"office-gateway"`, `"office-gateway.example.ts.net"` or a Tailscale IPv4 or IPv6 address | Select that peer by name or IP. The peer must offer exit routes. |
+| `"auto:any"` | Follow [Tailscale’s recommended exit node](https://tailscale.com/docs/features/exit-nodes/auto-exit-nodes) as it changes. Requires a tailnet with recommendations and an eligible gateway. |
+
+`--check` validates the selector syntax offline. At startup the proxy waits for the selected exit routes before announcing readiness. MagicDNS peer names still resolve directly. Other names use the exit node’s DNS proxy or the [resolvers configured for use with exit nodes](https://tailscale.com/docs/reference/dns-in-tailscale). Missing routes or DNS answers fail closed. SOCKS traffic never bypasses the tunnel to use the host’s LAN or DNS resolver.
 
 Profiles from the earlier Rust client may keep the `experimental` field. It is ignored. The old identity format is incompatible with tsnet. Choose a new `state_file` and sign in once to create a new identity. The old file is left untouched.
 
 ## Test scope
 
-The tests use generated keys, loopback sockets and isolated userspace stacks. They cover a second WireGuard peer with in-tunnel DNS including TCP retry, TCP half-close and IPv6 UDP, a local TLS AnyConnect gateway, OpenVPN option parsing, route exclusions and offline profile validation. `cargo test --locked -p vpnd --test tailscale` runs the compiled daemon against a local Tailscale control server, DERP and STUN fixtures and a second tsnet node. It checks MagicDNS, TCP, UDP, identity reuse and subnet routing. The tests require no external VPN account.
+The tests use generated keys, loopback sockets and isolated userspace stacks. They cover a second WireGuard peer with in-tunnel DNS including TCP retry, TCP half-close and IPv6 UDP, a local TLS AnyConnect gateway, OpenVPN option parsing, route exclusions and offline profile validation. `cargo test --locked -p vpnd --test tailscale` runs the compiled daemon against a local Tailscale control server, DERP and STUN fixtures and a second tsnet node. It checks MagicDNS, TCP, UDP, identity reuse, subnet routing, manual and automatic exit selection, split DNS and route withdrawal. The tests require no external VPN account.

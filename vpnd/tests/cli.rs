@@ -124,6 +124,11 @@ fn checks_tsnet_profiles_offline_and_accepts_the_old_opt_in_field() {
   valid(&profile);
   profile["experimental"] = true.into();
   valid(&profile);
+  profile["exit_node"] = "auto:any".into();
+  valid(&profile);
+  profile["exit_node"] = "https://private-marker".into();
+  rejected(&profile);
+  profile["exit_node"] = Value::Null;
   profile["control_url"] = "https://control.example.net".into();
   valid(&profile);
   for bad_url in [

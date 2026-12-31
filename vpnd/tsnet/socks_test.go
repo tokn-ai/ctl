@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,9 +22,7 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// The Rust integration test supplies the daemon being tested. Start it with
-// a private stdin profile, just like an unattended caller would.
-func launch(t *testing.T, p profile) string {
+func encodeProfile(t *testing.T, p profile) []byte {
 	t.Helper()
 	cfg, err := json.Marshal(struct {
 		Provider string `json:"provider"`
@@ -32,6 +31,14 @@ func launch(t *testing.T, p profile) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cfg
+}
+
+// The Rust integration test supplies the daemon being tested. Start it with
+// a private stdin profile, just like an unattended caller would.
+func launch(t *testing.T, p profile) string {
+	t.Helper()
+	cfg := encodeProfile(t, p)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Getenv("VPND_TEST_BINARY"))
@@ -154,15 +161,14 @@ func checkTCP(t *testing.T, proxy, host string, halfClose bool) netip.Addr {
 	return bound.Addr()
 }
 
-func checkUDP(t *testing.T, proxy string, peer *node) {
+func checkUDP(t *testing.T, proxy string, peer *node, ip6 netip.Addr) {
 	t.Helper()
-	_, ip6 := peer.server.TailscaleIPs()
 	dest := netip.AddrPortFrom(ip6, 8082)
-	server, err := peer.server.ListenPacket("udp", dest.String())
+	ln, err := peer.server.Listen("udp", dest.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer server.Close()
+	defer ln.Close()
 	control, relay := socks(t, proxy, 3, "0.0.0.0", 0, 0)
 	defer control.Close()
 	client, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(relay))
@@ -171,23 +177,45 @@ func checkUDP(t *testing.T, proxy string, peer *node) {
 	}
 	defer client.Close()
 	deadline := time.Now().Add(15 * time.Second)
-	server.SetDeadline(deadline)
+	timer := time.AfterFunc(time.Until(deadline), func() { ln.Close() })
+	defer timer.Stop()
 	client.SetDeadline(deadline)
 	prefix := binary.BigEndian.AppendUint16(append([]byte{0, 0, 0, 4}, ip6.AsSlice()...), dest.Port())
 	packet := append(prefix, []byte("udp request")...)
 	write(t, client, packet)
 	buf := make([]byte, 1024)
-	size, src, err := server.ReadFrom(buf)
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	server.SetDeadline(deadline)
+	size, err := server.Read(buf)
 	if err != nil || string(buf[:size]) != "udp request" {
 		t.Fatalf("UDP request: %v", err)
 	}
-	if _, err := server.WriteTo([]byte("udp reply"), src); err != nil {
+	if _, err := server.Write([]byte("udp reply")); err != nil {
 		t.Fatal(err)
 	}
 	size, err = client.Read(buf)
 	if err != nil || !bytes.Equal(buf[:size], append(prefix, []byte("udp reply")...)) {
 		t.Fatalf("UDP reply: %v", err)
 	}
+}
+
+func serveRoutedTCP(peer *node, destinations ...string) {
+	peer.server.RegisterFallbackTCPHandler(func(_, dst netip.AddrPort) (func(net.Conn), bool) {
+		if slices.Contains(destinations, dst.String()) {
+			// tsnet removes the temporary subnet address when this handler
+			// returns. Stream until the client has received the full reply.
+			return func(conn net.Conn) {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(25 * time.Second))
+				io.Copy(conn, conn)
+			}, true
+		}
+		return nil, false
+	})
 }
 
 func TestSOCKS(t *testing.T) {
@@ -209,18 +237,7 @@ func TestSOCKS(t *testing.T) {
 		t.Fatal(err)
 	}
 	control.SetSubnetRoutes(status.Self.PublicKey, route)
-	peer.server.RegisterFallbackTCPHandler(func(_, dst netip.AddrPort) (func(net.Conn), bool) {
-		if dst.String() == "192.0.2.1:8081" {
-			// tsnet removes the temporary subnet address when this handler
-			// returns. Stream until the client has received the full reply.
-			return func(conn net.Conn) {
-				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(25 * time.Second))
-				io.Copy(conn, conn)
-			}, true
-		}
-		return nil, false
-	})
+	serveRoutedTCP(peer, "192.0.2.1:8081")
 	ln, err := peer.server.Listen("tcp", ":8081")
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +262,8 @@ func TestSOCKS(t *testing.T) {
 		socks(t, proxy, 1, "192.0.2.1", 8081, 2)
 		firstIP = checkTCP(t, proxy, "peer", true)
 		checkTCP(t, proxy, "PEER.vpnd-test.ts.net.", true)
-		checkUDP(t, proxy, peer)
+		_, ip6 := peer.server.TailscaleIPs()
+		checkUDP(t, proxy, peer, ip6)
 		// A firewall may require DERP even between two local test nodes.
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -282,25 +300,18 @@ func TestHeadlessLogin(t *testing.T) {
 	t.Run("interactive_login_required", func(t *testing.T) {
 		control := controlServer(t)
 		control.RequireAuth = true
-		checkLoginFailure(t, control.HTTPTestServer.URL, "", "sign-in required")
+		checkStartupFailure(t, profile{ControlURL: control.HTTPTestServer.URL}, "sign-in required")
 	})
 	t.Run("rejected_auth_key", func(t *testing.T) {
 		control := controlServer(t)
 		control.RequireAuthKey = "valid-test-key"
-		checkLoginFailure(t, control.HTTPTestServer.URL, "rejected-test-key", "credentials")
+		checkStartupFailure(t, profile{ControlURL: control.HTTPTestServer.URL, AuthKey: "rejected-test-key"}, "credentials")
 	})
 }
 
-func checkLoginFailure(t *testing.T, controlURL, authKey, hint string) {
+func checkStartupFailure(t *testing.T, p profile, hint string) {
 	t.Helper()
-	input := map[string]string{"provider": "tailscale", "control_url": controlURL}
-	if authKey != "" {
-		input["auth_key"] = authKey
-	}
-	cfg, err := json.Marshal(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := encodeProfile(t, p)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Getenv("VPND_TEST_BINARY"))
@@ -313,7 +324,7 @@ func checkLoginFailure(t *testing.T, controlURL, authKey, hint string) {
 		t.Fatalf("expected a prompt failure without a SOCKS endpoint, got %v", err)
 	}
 	msg := diagnostic.String()
-	if !strings.Contains(msg, hint) || strings.Contains(msg, "/auth/") || (authKey != "" && strings.Contains(msg, authKey)) {
-		t.Fatal("expected a login diagnostic without the private URL or auth key")
+	if !strings.Contains(msg, hint) || strings.Contains(msg, "/auth/") || (p.AuthKey != "" && strings.Contains(msg, p.AuthKey)) {
+		t.Fatal("expected a startup diagnostic without the private URL or auth key")
 	}
 }

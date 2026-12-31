@@ -17,6 +17,8 @@ func request(resource io.Closer, method, address string, data []byte) (result, e
 		return resource.(*node).next()
 	case "lookup":
 		return resource.(*node).lookup(address)
+	case "dns":
+		return resource.(*node).queryExitDNS(address, data)
 	case "route":
 		ip, err := netip.ParseAddr(address)
 		if err != nil || !resource.(*node).permits(ip) {

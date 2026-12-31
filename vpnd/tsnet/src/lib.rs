@@ -76,13 +76,25 @@ impl Session {
 }
 
 impl Node {
-  /// Resolve a peer name using the current `MagicDNS` index.
+  /// Resolve a peer name using the current `MagicDNS` index. Returns
+  /// `None` only when the node permits a subsequent exit-node DNS query.
   ///
   /// # Errors
   /// Returns an error for an unknown or unroutable name.
-  pub async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+  pub async fn lookup(&self, host: &str) -> io::Result<Option<Vec<IpAddr>>> {
     let response = request(Some(&self.0), c"lookup", host, &[]).await?;
-    Ok(serde_json::from_slice(&response.data)?)
+    if response.address == "dns" {
+      return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&response.data)?))
+  }
+
+  /// Exchange one DNS message using the selected exit node's DNS policy.
+  ///
+  /// # Errors
+  /// Returns an error when no tailnet resolver can answer this query.
+  pub async fn query_dns(&self, host: &str, packet: &[u8]) -> io::Result<Vec<u8>> {
+    Ok(request(Some(&self.0), c"dns", host, packet).await?.data)
   }
 
   /// Check the current tailnet routing table.

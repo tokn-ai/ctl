@@ -15,6 +15,7 @@ import (
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/net/tsaddr"
+	"tailscale.com/net/tsdial"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
@@ -25,6 +26,7 @@ type profile struct {
 	ControlURL   string `json:"control_url,omitempty"`
 	StateFile    string `json:"state_file,omitempty"`
 	AcceptRoutes bool   `json:"accept_routes"`
+	ExitNode     string `json:"exit_node,omitempty"`
 }
 
 type node struct {
@@ -34,6 +36,8 @@ type node struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	acceptRoutes bool
+	exitNode     string
+	exitDNS      *tsdial.Dialer
 	eventMu      sync.Mutex
 	ready        bool
 }
@@ -100,18 +104,27 @@ func start(config []byte) (*node, error) {
 	}
 	// Keep the live MagicDNS index. Reject misses instead of passing a
 	// SOCKS target to tsnet's default resolver, which can use host DNS.
-	s.Sys().Dialer.Get().SetUserDialResolver(func(context.Context, string, string, uint16) ([]netip.AddrPort, error) {
-		return nil, errUnroutable
-	})
-	return &node{
+	s.Sys().Dialer.Get().SetUserDialResolver(rejectHostLookup)
+	n := &node{
 		server: s, client: client, events: events, ctx: ctx, cancel: cancel,
-		acceptRoutes: p.AcceptRoutes,
-	}, nil
+		acceptRoutes: p.AcceptRoutes, exitNode: p.ExitNode,
+	}
+	if n.exitNode != "" {
+		n.exitDNS = newExitDNSDialer(s)
+	}
+	return n, nil
+}
+
+func rejectHostLookup(context.Context, string, string, uint16) ([]netip.AddrPort, error) {
+	return nil, errUnroutable
 }
 
 func (n *node) Close() error {
 	n.cancel()
 	n.events.Close()
+	if n.exitDNS != nil {
+		n.exitDNS.Close()
+	}
 	err := n.server.Close()
 	os.RemoveAll(n.server.Dir)
 	return err
@@ -142,12 +155,8 @@ func (n *node) next() (result, error) {
 			if n.ready {
 				continue
 			}
-			_, err := n.client.EditPrefs(n.ctx, &ipn.MaskedPrefs{
-				Prefs:       ipn.Prefs{RouteAll: n.acceptRoutes},
-				RouteAllSet: true,
-			})
-			if err != nil {
-				return result{}, errors.Join(diagnostic("cannot configure Tailscale subnet routes"), err)
+			if err := n.configureRoutes(); err != nil {
+				return result{}, err
 			}
 			v4, v6 := n.server.TailscaleIPs()
 			var ips []netip.Addr
@@ -175,7 +184,7 @@ func (n *node) next() (result, error) {
 var errUnroutable = errors.New("no tailnet route")
 
 func (n *node) permits(ip netip.Addr) bool {
-	if !n.acceptRoutes && !tsaddr.IsTailscaleIP(ip) {
+	if n.exitNode == "" && !n.acceptRoutes && !tsaddr.IsTailscaleIP(ip) {
 		return false
 	}
 	return n.server.Sys().Dialer.Get().UseNetstackForIP(ip)
@@ -191,6 +200,9 @@ func (n *node) lookup(host string) (result, error) {
 		}
 	}
 	if len(ips) == 0 {
+		if n.exitDNS != nil {
+			return result{address: "dns"}, nil
+		}
 		return result{}, errUnroutable
 	}
 	data, err := json.Marshal(ips)

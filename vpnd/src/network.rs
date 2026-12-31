@@ -120,7 +120,10 @@ impl Network {
     match self {
       Self::Packets(stack) => dns::lookup(stack, host, &stack.interface.dns).await,
       #[cfg(feature = "tailscale")]
-      Self::Tailnet { node, .. } => Ok(node.lookup(host).await?),
+      Self::Tailnet { node, .. } => match node.lookup(host).await? {
+        Some(peers) => Ok(peers),
+        None => dns::lookup_exit(node, host).await,
+      },
     }
   }
 

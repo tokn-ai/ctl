@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, IsTerminal};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +17,7 @@ pub struct Profile {
   hostname: Option<String>,
   #[serde(default)]
   accept_routes: bool,
+  exit_node: Option<String>,
   auth_key: Option<Zeroizing<String>>,
   // Pass the canonical URL we validated to Go, including numeric loopback hosts.
   control_url: Option<Url>,
@@ -25,18 +27,34 @@ pub struct Profile {
   _experimental: bool,
 }
 
+fn valid_label(label: &str) -> bool {
+  !label.is_empty()
+    && label.len() <= 63
+    && !label.starts_with('-')
+    && !label.ends_with('-')
+    && label
+      .bytes()
+      .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn valid_exit_node(value: &str) -> bool {
+  // An empty selector clears the exit node, as in tailscale set --exit-node=.
+  if matches!(value, "" | "auto:any") || value.parse::<IpAddr>().is_ok() {
+    return true;
+  }
+  let name = value.strip_suffix('.').unwrap_or(value);
+  name.len() <= 253 && name.split('.').all(valid_label)
+}
+
 impl Profile {
   pub fn validate(&self) -> Result<()> {
     if let Some(host) = &self.hostname {
+      ensure!(valid_label(host), "invalid Tailscale hostname");
+    }
+    if let Some(selector) = &self.exit_node {
       ensure!(
-        !host.is_empty()
-          && host.len() <= 63
-          && !host.starts_with('-')
-          && !host.ends_with('-')
-          && host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-        "invalid Tailscale hostname"
+        valid_exit_node(selector),
+        "use a Tailscale IP, peer name or auto:any for exit_node"
       );
     }
     if let Some(key) = &self.auth_key {
@@ -139,16 +157,41 @@ fn validate_state(path: &Path) -> Result<()> {
   Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-  use std::fs;
-  use std::os::unix::fs::{PermissionsExt, symlink};
-  use std::path::Path;
+  #[test]
+  fn validates_exit_node_selectors_offline() {
+    for selector in [
+      "",
+      "100.70.80.90",
+      "fd7a:115c:a1e0::1",
+      "office-router",
+      "Office-Router.example.ts.net.",
+      "auto:any",
+    ] {
+      assert!(super::valid_exit_node(selector), "{selector:?}");
+    }
+    for selector in [
+      " ",
+      "auto:unknown",
+      "https://private-marker",
+      "office:443",
+      "exit..peer",
+      "bad\nname",
+    ] {
+      assert!(!super::valid_exit_node(selector), "{selector:?}");
+    }
+  }
 
-  use super::validate_state;
-
+  #[cfg(unix)]
   #[test]
   fn rejects_unrelated_or_shared_state_without_modifying_it() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    use super::validate_state;
+
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     fs::create_dir_all(&target).unwrap();
     let temp = tempfile::Builder::new()

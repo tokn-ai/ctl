@@ -5,6 +5,7 @@ use std::process::Command;
 fn main() {
   for path in [
     "bridge.go",
+    "exit.go",
     "node.go",
     "socket.go",
     "state.go",

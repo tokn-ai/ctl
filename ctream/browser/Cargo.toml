@@ -18,7 +18,6 @@ ctream-driver-codec.workspace = true
 ctream-proto.workspace = true
 hex.workspace = true
 hmac = "0.13"
-rustls = { workspace = true, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

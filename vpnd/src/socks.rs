@@ -7,13 +7,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use ts_netstack_smoltcp::netsock;
 
-use crate::network::{Network, Socket};
+use crate::network::{Network, Tcp};
 
 const MAX_CLIENTS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,9 +52,9 @@ async fn handle(mut stream: TcpStream, network: Network) -> Result<()> {
         .await
         .unwrap_or(Err(UNREACHABLE));
       match result {
-        Ok(mut remote) => {
-          reply(&mut stream, SUCCESS, remote.io.local_addr()).await?;
-          copy_bidirectional(&mut stream, &mut remote.io).await?;
+        Ok(remote) => {
+          reply(&mut stream, SUCCESS, remote.local_addr()).await?;
+          remote.relay(&mut stream).await?;
         }
         Err(code) => reply(&mut stream, code, EMPTY).await?,
       }
@@ -67,7 +66,7 @@ async fn handle(mut stream: TcpStream, network: Network) -> Result<()> {
   Ok(())
 }
 
-async fn connect(network: &Network, target: &Target) -> Result<Socket<netsock::TcpStream>, u8> {
+async fn connect(network: &Network, target: &Target) -> Result<Tcp, u8> {
   let addresses = target.resolve(network).await.map_err(|_| UNREACHABLE)?;
   let mut error = DENIED;
   for ip in addresses.into_iter().take(8) {

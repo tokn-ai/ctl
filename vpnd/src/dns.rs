@@ -12,9 +12,9 @@ use hickory_proto::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
-use crate::network::Network;
+use crate::network::Packets;
 
-pub async fn lookup(network: &Network, host: &str, servers: &[IpAddr]) -> Result<Vec<IpAddr>> {
+pub async fn lookup(network: &Packets, host: &str, servers: &[IpAddr]) -> Result<Vec<IpAddr>> {
   let mut name = Name::from_ascii(host)?;
   name.set_fqdn(true);
   let (mut addresses, v6) = tokio::join!(
@@ -27,13 +27,14 @@ pub async fn lookup(network: &Network, host: &str, servers: &[IpAddr]) -> Result
 }
 
 async fn query(
-  network: &Network,
+  network: &Packets,
   servers: &[IpAddr],
   name: &Name,
   kind: RecordType,
 ) -> Vec<IpAddr> {
   if !network
-    .addresses()
+    .interface
+    .addresses
     .iter()
     .any(|ip| ip.is_ipv4() == (kind == RecordType::A))
   {
@@ -51,9 +52,9 @@ async fn query(
   Vec::new()
 }
 
-async fn exchange(network: &Network, server: SocketAddr, request: &Message) -> Result<Vec<IpAddr>> {
+async fn exchange(network: &Packets, server: SocketAddr, request: &Message) -> Result<Vec<IpAddr>> {
   let packet = request.to_vec()?;
-  let local = network.source(server.ip()).await?;
+  let local = network.source(server.ip())?;
   let socket = network.bind(local).await?;
   socket.io.send_to(server, &packet).await?;
   loop {

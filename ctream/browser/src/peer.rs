@@ -51,11 +51,6 @@ pub struct Peer {
 }
 
 fn ice_settings(mdns: MulticastDnsMode) -> io::Result<SettingEngine> {
-  // Workspace builds can enable both Rustls providers. Keep WebRTC's ring
-  // default unless the embedding process already chose a provider.
-  if rustls::crypto::CryptoProvider::get_default().is_none() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-  }
   let mut settings = SettingEngine::default();
   settings.set_include_loopback_candidate(true);
   settings.set_ice_multicast_dns_mode(mdns);

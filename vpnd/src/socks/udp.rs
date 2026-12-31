@@ -5,16 +5,15 @@ use std::sync::{Mutex, OnceLock};
 use anyhow::Result;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpStream, UdpSocket};
-use ts_netstack_smoltcp::netsock;
 
 use super::{DENIED, EMPTY, FAILURE, Host, SUCCESS, Target, append_address, reply};
-use crate::network::{Network, Socket};
+use crate::network::{Network, Udp};
 
 struct Association {
   relay: UdpSocket,
   client: OnceLock<SocketAddr>,
   destinations: Mutex<HashSet<SocketAddr>>,
-  sockets: Vec<(IpAddr, Socket<netsock::UdpSocket>)>,
+  sockets: Vec<(IpAddr, Udp)>,
 }
 
 pub(super) async fn associate(
@@ -94,16 +93,16 @@ impl Association {
           }
           allowed.insert(dest);
         }
-        let _ = socket.io.send_to(dest, data).await;
+        let _ = socket.send_to(dest, data).await;
         break;
       }
     }
   }
 
   async fn to_client(&self, index: usize) -> Result<()> {
-    let socket = &self.sockets[index].1.io;
+    let socket = &self.sockets[index].1;
     loop {
-      let (source, data) = socket.recv_from_bytes().await?;
+      let (source, data) = socket.recv_from().await?;
       let Some(client) = self.client.get() else {
         continue;
       };

@@ -118,12 +118,27 @@ fn validates_openconnect_protocols_and_https_gateways() {
 
 #[cfg(feature = "tailscale")]
 #[test]
-fn tailscale_requires_explicit_opt_in_and_does_not_sign_in_during_check() {
+fn checks_tsnet_profiles_offline_and_accepts_the_old_opt_in_field() {
   let mut profile =
     json!({"provider":"tailscale","hostname":"test-node","auth_key":"private-marker"});
-  rejected(&profile);
+  valid(&profile);
   profile["experimental"] = true.into();
   valid(&profile);
+  profile["control_url"] = "https://control.example.net".into();
+  valid(&profile);
+  for bad_url in [
+    "http://control.example.net",
+    "https://user:private-marker@control.example.net",
+    "file:///tmp/ctl",
+    "https://example.net/?token=private-marker",
+  ] {
+    profile["control_url"] = bad_url.into();
+    rejected(&profile);
+  }
+  profile["control_url"] = Value::Null;
+  profile["state_file"] = "relative.json".into();
+  rejected(&profile);
+  profile["state_file"] = Value::Null;
   profile["hostname"] = "-bad-name".into();
   rejected(&profile);
 }

@@ -51,7 +51,7 @@ fn providers() -> String {
     #[cfg(all(unix, feature = "openconnect"))]
     "openconnect",
     #[cfg(feature = "tailscale")]
-    "tailscale (experimental)",
+    "tailscale",
   ];
   format!("This build supports {}.", names.join(", "))
 }

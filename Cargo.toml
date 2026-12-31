@@ -42,6 +42,7 @@ members = [
   "task/client",
   "task/store",
   "vpnd",
+  "vpnd/tsnet",
 ]
 resolver = "3"
 
@@ -93,7 +94,6 @@ ctmux-proto = { path = "ctmux/proto", version = "=0.2.0" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
-rustls = { version = "0.23.46", default-features = false, features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"

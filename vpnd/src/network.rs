@@ -7,7 +7,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
+use bytes::Bytes;
 use ipnet::IpNet;
+use tokio::io::copy_bidirectional;
 use ts_netstack_smoltcp::{
   CreateSocket, HasChannel, Netstack, WakingPipe,
   netcore::{Channel, Config, NetstackControl},
@@ -70,35 +72,171 @@ fn is_unicast(ip: IpAddr) -> bool {
 }
 
 #[derive(Clone)]
-pub struct Network(Arc<Inner>);
+pub enum Network {
+  Packets(Arc<Packets>),
+  #[cfg(feature = "tailscale")]
+  Tailnet {
+    node: vpnd_tsnet::Node,
+    addresses: Arc<[IpAddr]>,
+  },
+}
 
-struct Inner {
-  backend: Backend,
-  addresses: Vec<IpAddr>,
+impl Network {
+  pub async fn start(interface: Interface, pipe: WakingPipe) -> Result<Self> {
+    interface.validate()?;
+    let config = Config {
+      mtu: interface.mtu,
+      tcp_buffer_size: 64 * 1024,
+      udp_buffer_size: 64 * 1024,
+      ..Config::default()
+    };
+    let stack = Netstack::new(device::PacketDevice::new(pipe, config.mtu), config);
+    let channel = stack.command_channel();
+    let stack = Arc::new(Packets {
+      interface,
+      channel,
+      ports: Arc::default(),
+      runner: stack.spawn_tokio(),
+    });
+    stack
+      .channel
+      .set_ips(stack.interface.addresses.iter().copied())
+      .await?;
+    Ok(Self::Packets(stack))
+  }
+
+  pub fn addresses(&self) -> &[IpAddr] {
+    match self {
+      Self::Packets(stack) => &stack.interface.addresses,
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet { addresses, .. } => addresses,
+    }
+  }
+
+  pub async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>> {
+    if let Ok(ip) = host.parse() {
+      return Ok(vec![ip]);
+    }
+    match self {
+      Self::Packets(stack) => dns::lookup(stack, host, &stack.interface.dns).await,
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet { node, .. } => Ok(node.lookup(host).await?),
+    }
+  }
+
+  #[cfg_attr(
+    not(feature = "tailscale"),
+    expect(
+      clippy::unused_async,
+      clippy::unused_async_trait_impl,
+      reason = "only the live Tailscale route check requires await"
+    )
+  )]
+  pub async fn source(&self, ip: IpAddr) -> Result<IpAddr> {
+    match self {
+      Self::Packets(stack) => stack.source(ip),
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet { node, addresses } => {
+        let local = source_address(addresses, ip)?;
+        node.check_route(ip).await?;
+        Ok(local)
+      }
+    }
+  }
+
+  pub async fn connect(&self, remote: SocketAddr) -> Result<Tcp> {
+    match self {
+      Self::Packets(stack) => Ok(Tcp::Packets(stack.connect(remote).await?)),
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet { node, .. } => Ok(Tcp::Tailnet(node.connect(remote).await?)),
+    }
+  }
+
+  pub async fn bind(&self, local: IpAddr) -> Result<Udp> {
+    match self {
+      Self::Packets(stack) => Ok(Udp::Packets(stack.bind(local).await?)),
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet { node, .. } => Ok(Udp::Tailnet(node.bind(local).await?)),
+    }
+  }
+}
+
+fn source_address(addresses: &[IpAddr], ip: IpAddr) -> Result<IpAddr> {
+  ensure!(is_unicast(ip), "invalid VPN destination");
+  addresses
+    .iter()
+    .copied()
+    .find(|addr| addr.is_ipv4() == ip.is_ipv4())
+    .context("address family unavailable")
+}
+
+pub enum Tcp {
+  Packets(Socket<TcpStream>),
+  #[cfg(feature = "tailscale")]
+  Tailnet(vpnd_tsnet::Stream),
+}
+
+impl Tcp {
+  pub fn local_addr(&self) -> SocketAddr {
+    match self {
+      Self::Packets(socket) => socket.io.local_addr(),
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet(stream) => stream.local_addr(),
+    }
+  }
+
+  pub async fn relay(self, client: &mut tokio::net::TcpStream) -> Result<()> {
+    match self {
+      Self::Packets(mut socket) => {
+        copy_bidirectional(client, &mut socket.io).await?;
+      }
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet(stream) => stream.relay(client).await?,
+    }
+    Ok(())
+  }
+}
+
+pub enum Udp {
+  Packets(Socket<UdpSocket>),
+  #[cfg(feature = "tailscale")]
+  Tailnet(vpnd_tsnet::Datagram),
+}
+
+impl Udp {
+  pub async fn send_to(&self, dest: SocketAddr, data: &[u8]) -> Result<()> {
+    match self {
+      Self::Packets(socket) => socket.io.send_to(dest, data).await?,
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet(socket) => socket.send_to(dest, data).await?,
+    }
+    Ok(())
+  }
+
+  pub async fn recv_from(&self) -> Result<(SocketAddr, Bytes)> {
+    match self {
+      Self::Packets(socket) => Ok(socket.io.recv_from_bytes().await?),
+      #[cfg(feature = "tailscale")]
+      Self::Tailnet(socket) => {
+        let (addr, data) = socket.recv_from().await?;
+        Ok((addr, data.into()))
+      }
+    }
+  }
+}
+
+// WireGuard, OpenVPN and OpenConnect exchange packets with this stack.
+// Tailscale owns its own userspace sockets and never uses the packet DNS client.
+pub struct Packets {
+  pub interface: Interface,
+  channel: Channel,
+  runner: tokio::task::JoinHandle<()>,
   ports: Arc<Mutex<HashSet<u16>>>,
 }
 
-enum Backend {
-  Packets {
-    channel: Channel,
-    dns: Vec<IpAddr>,
-    routes: Routes,
-    runner: tokio::task::JoinHandle<()>,
-  },
-  #[cfg(feature = "tailscale")]
-  Tailnet {
-    device: tailscale::Device,
-    accept_routes: bool,
-  },
-}
-
-impl Drop for Inner {
+impl Drop for Packets {
   fn drop(&mut self) {
-    match &self.backend {
-      Backend::Packets { runner, .. } => runner.abort(),
-      #[cfg(feature = "tailscale")]
-      Backend::Tailnet { .. } => {}
-    }
+    self.runner.abort();
   }
 }
 
@@ -121,154 +259,46 @@ impl Drop for Port {
 
 pub struct Socket<T> {
   pub io: T,
-  _port: Option<Port>,
+  _port: Port,
 }
 
-impl Network {
-  pub async fn start(interface: Interface, pipe: WakingPipe) -> Result<Self> {
-    interface.validate()?;
-    let config = Config {
-      mtu: interface.mtu,
-      tcp_buffer_size: 64 * 1024,
-      udp_buffer_size: 64 * 1024,
-      ..Config::default()
-    };
-    let stack = Netstack::new(device::PacketDevice::new(pipe, config.mtu), config);
-    let channel = stack.command_channel();
-    let network = Self::new(
-      Backend::Packets {
-        channel: channel.clone(),
-        dns: interface.dns,
-        routes: interface.routes,
-        runner: stack.spawn_tokio(),
-      },
-      interface.addresses,
-    );
-    channel.set_ips(network.0.addresses.iter().copied()).await?;
-    Ok(network)
-  }
-
-  #[cfg(feature = "tailscale")]
-  pub fn tailnet(device: tailscale::Device, addresses: Vec<IpAddr>, accept_routes: bool) -> Self {
-    Self::new(
-      Backend::Tailnet {
-        device,
-        accept_routes,
-      },
-      addresses,
-    )
-  }
-
-  fn new(backend: Backend, addresses: Vec<IpAddr>) -> Self {
-    Self(Arc::new(Inner {
-      backend,
-      addresses,
-      ports: Arc::default(),
-    }))
-  }
-
-  pub fn addresses(&self) -> &[IpAddr] {
-    &self.0.addresses
-  }
-
+impl Packets {
   fn reserve(&self) -> Result<Port> {
-    let mut used = self.0.ports.lock().expect("port table poisoned");
+    let mut used = self.ports.lock().expect("port table poisoned");
     let start = rand::random::<u16>();
     for offset in 0..16384 {
       let number = 49152 + start.wrapping_add(offset) % 16384;
       if used.insert(number) {
         return Ok(Port {
           number,
-          used: self.0.ports.clone(),
+          used: self.ports.clone(),
         });
       }
     }
     bail!("no VPN source ports available")
   }
 
-  pub async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>> {
-    if let Ok(ip) = host.parse() {
-      return Ok(vec![ip]);
-    }
-    match &self.0.backend {
-      Backend::Packets { dns: servers, .. } => dns::lookup(self, host, servers).await,
-      #[cfg(feature = "tailscale")]
-      Backend::Tailnet { device, .. } => {
-        let peer = device
-          .peer_by_name(host.trim_end_matches('.'))
-          .await?
-          .context("unknown tailnet peer")?;
-        Ok(vec![
-          peer.tailnet_address.ipv4.addr().into(),
-          peer.tailnet_address.ipv6.addr().into(),
-        ])
-      }
-    }
-  }
-
-  #[cfg_attr(
-    not(feature = "tailscale"),
-    expect(
-      clippy::unused_async,
-      clippy::unused_async_trait_impl,
-      reason = "only the live Tailscale peer and route checks require await"
-    )
-  )]
-  pub async fn source(&self, ip: IpAddr) -> Result<IpAddr> {
-    ensure!(is_unicast(ip), "invalid VPN destination");
-    let local = self
-      .addresses()
-      .iter()
-      .copied()
-      .find(|addr| addr.is_ipv4() == ip.is_ipv4())
-      .context("address family unavailable")?;
-    match &self.0.backend {
-      Backend::Packets { routes, .. } => ensure!(routes.permits(ip), "outside VPN routes"),
-      #[cfg(feature = "tailscale")]
-      Backend::Tailnet {
-        device,
-        accept_routes,
-      } => ensure!(
-        device.peer_by_tailnet_ip(ip).await?.is_some()
-          || (*accept_routes && !device.peers_with_route(ip).await?.is_empty()),
-        "unknown tailnet destination"
-      ),
-    }
-    Ok(local)
+  pub fn source(&self, ip: IpAddr) -> Result<IpAddr> {
+    ensure!(self.interface.routes.permits(ip), "outside VPN routes");
+    source_address(&self.interface.addresses, ip)
   }
 
   pub async fn connect(&self, remote: SocketAddr) -> Result<Socket<TcpStream>> {
-    let local = self.source(remote.ip()).await?;
-    match &self.0.backend {
-      Backend::Packets { channel, .. } => {
-        let port = self.reserve()?;
-        let io = channel
-          .tcp_connect(SocketAddr::new(local, port.number), remote)
-          .await?;
-        Ok(Socket {
-          io,
-          _port: Some(port),
-        })
-      }
-      #[cfg(feature = "tailscale")]
-      Backend::Tailnet { device, .. } => Ok(Socket {
-        io: device.tcp_connect(remote).await?,
-        _port: None,
-      }),
-    }
+    let local = self.source(remote.ip())?;
+    let port = self.reserve()?;
+    let io = self
+      .channel
+      .tcp_connect(SocketAddr::new(local, port.number), remote)
+      .await?;
+    Ok(Socket { io, _port: port })
   }
 
   pub async fn bind(&self, local: IpAddr) -> Result<Socket<UdpSocket>> {
     let port = self.reserve()?;
-    let addr = SocketAddr::new(local, port.number);
-    let io = match &self.0.backend {
-      Backend::Packets { channel, .. } => channel.udp_bind(addr).await?,
-      #[cfg(feature = "tailscale")]
-      Backend::Tailnet { device, .. } => device.udp_bind(addr).await?,
-    };
-    Ok(Socket {
-      io,
-      _port: Some(port),
-    })
+    let io = self
+      .channel
+      .udp_bind(SocketAddr::new(local, port.number))
+      .await?;
+    Ok(Socket { io, _port: port })
   }
 }

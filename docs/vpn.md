@@ -74,6 +74,10 @@ envelope uses Base64 for transport.
   the original vault. A missing key, a locked vault or failed authentication
   stops the read. ctl never creates a replacement key for an encrypted file.
   Check the login session and original references before retrying.
+- When running Windows ctl, keep the catalog and Tailscale state in your
+  Windows user profile. Paths on a `\\wsl.localhost` share can reject the file
+  locks needed for profile updates and exclusive access to a Tailscale identity.
+  This also applies when OpenConnect runs in WSL.
 - Keep the original `.ovpn` and any legacy environment file private. Importing
   a profile leaves the source untouched. Deleting a saved profile does not
   revoke a Tailscale device or erase the host's reusable identity. Cancelling

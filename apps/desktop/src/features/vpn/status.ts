@@ -22,8 +22,7 @@ export function vpnServer(value: string | null | undefined) {
   }
 }
 
-// A container can outlive the last heartbeat. Its presence alone cannot
-// establish that this daemon or any other daemon still owns a connection.
+// Older brokers can report shared VPNs owned by another daemon.
 export function vpnLocalState(runtime: VpnStatus | null | undefined): VpnState {
   if (!runtime) return "stopped";
   if (runtime.locally_connected === false && runtime.state !== "stopping") return "stopped";

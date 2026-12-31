@@ -477,7 +477,7 @@ mockIPC((command, payload) => {
       if (!draft) throw new Error("This sign-in was canceled.");
       const status = vpn_snapshot.connections.find((item) => item.connection_id === draft.connection.connection_id)!;
       if (enrollment_param === "failure") return { enrollment_id, connection_id: draft.connection.connection_id, status,
-        error: { code: "vpn_failed", message: "Could not start Tailscale. Check that your container engine is running." } };
+        error: { code: "vpn_failed", message: "Tailscale could not connect. Check the saved identity and control server." } };
       if (Date.now() - draft.created_at > 1500 && status.state !== "connected" && enrollment_param !== "starting") {
         status.auth_url = "https://login.tailscale.com/a/examplePreview";
         status.message = "Sign in to Tailscale in your browser";

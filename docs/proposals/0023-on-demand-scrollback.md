@@ -37,10 +37,11 @@ physical rows normally and acknowledge them with
 `history_received`. Release staging resources after installation.
 
 An idle viewer makes no request for the rest. Continue processing live
-output as usual. Rows that scroll off the screen are already available
-locally and can grow the local history up to its existing limit. The
-initial fetch size never becomes the emulator's scrollback limit. The raw
-CLI relies on its host terminal for scrollback, so it requests one row.
+output as usual. The initial fetch size is independent of the local
+scrollback budget. The [desktop](../xterm-scrollback.md) bounds its live
+xterm buffer and remembers when older rows may have scrolled out, even
+if the first manifest had no deferred rows. The raw CLI relies on its
+host terminal for scrollback, so it requests one row.
 
 ### When a viewer scrolls up
 

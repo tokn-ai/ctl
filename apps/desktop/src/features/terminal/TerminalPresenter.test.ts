@@ -82,6 +82,30 @@ async function reviewingDeepHistory() {
 }
 
 describe("TerminalPresenter", () => {
+  it("bounds UTF-8 history writes while preserving wide text and styles across parser batches", async () => {
+    const instances: Terminal[] = [];
+    const size = terminalSize(120, 2);
+    const factory = headlessFactory(instances);
+    const lengths: number[] = [];
+    const presenter = new TerminalPresenter((size, options) => {
+      const adapter = factory(size, options);
+      return { ...adapter, write: (data, done) => {
+        if (options?.background) lengths.push(data.byteLength);
+        adapter.write(data, done);
+      } };
+    }, size);
+    const rows = Array.from({ length: 1200 }, (_, i) => ({
+      text: "界".repeat(55) + i, wrapped: false, styles: [{ start: 54, length: 1, style: { italic: true } }],
+    }));
+    await presenter.restoreCheckpoint(size, [], new TextEncoder().encode("live"), new Uint8Array(), "0", "wide");
+    expect(await presenter.syncHistory({ snapshot_id: "wide", rows })).toBe(true);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(64 * 1024);
+    expect(await presenter.copyLines()).toEqual([...rows.map((row) => row.text), "live", ""]);
+    const buffer = instances[instances.length - 1].buffer.normal;
+    expect(buffer.getLine(1199)?.getCell(108)?.isItalic()).toBeTruthy();
+    presenter.dispose();
+  });
+
   it("archives buffered output after pending terminal writes finish", async () => {
     const instances: Terminal[] = [];
     const presenter = new TerminalPresenter(headlessFactory(instances), terminalSize(20, 2));

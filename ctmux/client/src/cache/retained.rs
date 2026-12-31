@@ -52,9 +52,8 @@ impl Current {
     self.retained_history.as_ref().map(|saved| &saved.rows)
   }
 
-  /// A shallower attachment at exactly the same checkpoint need not
-  /// discard verified older rows. Require both the incoming suffix digest
-  /// and the prior whole-file digest (checked by `prepare_history`).
+  /// A shallow refresh at the current cursor need not discard verified older
+  /// rows. Check the incoming suffix and the original synchronized baseline.
   pub(super) fn deeper_window(
     &self,
     directory: &Path,
@@ -67,12 +66,12 @@ impl Current {
       || self.replay_truncated
       || self.projection_generation()? != incoming.generation
       || self.sequence != incoming.sequence
-      || previous.sequence != incoming.sequence
-      || previous.revision != incoming.revision
       || previous.scrollback_limit != incoming.scrollback_limit
-      || previous.truncated != incoming.truncated
-      || previous.total_rows <= incoming.total_rows
-      || previous.total_rows.checked_add(previous.deferred_rows)?
+      || physical.rows <= incoming.total_rows
+      || physical
+        .rows
+        .checked_add(previous.deferred_rows)?
+        .min(physical.scrollback_limit)
         != incoming.total_rows.checked_add(incoming.deferred_rows)?
       || self.identity.terminal_size != checkpoint.terminal_size
       || self.payload.as_bytes() != checkpoint.payload
@@ -84,9 +83,29 @@ impl Current {
     suffix.start = suffix.end.checked_sub(incoming.total_bytes)?;
     if suffix.start < physical.start
       || !matches_digest(directory, &suffix, &incoming.content_hash).ok()?
-      || !matches_projection(directory, physical, previous).ok()?
     {
       return None;
+    }
+    if previous.sequence == incoming.sequence {
+      if previous.revision != incoming.revision
+        || previous.truncated != incoming.truncated
+        || !matches_projection(directory, physical, previous).ok()?
+      {
+        return None;
+      }
+    } else {
+      // Contiguous advances append to the verified file. Its original
+      // bytes remain at the beginning even as the visible start rotates.
+      // Compaction or a changed baseline must fall back to a fresh install.
+      if previous.revision > incoming.revision || previous.total_bytes > physical.end {
+        return None;
+      }
+      let mut baseline = physical.clone();
+      baseline.start = 0;
+      baseline.end = previous.total_bytes;
+      if !matches_digest(directory, &baseline, &previous.content_hash).ok()? {
+        return None;
+      }
     }
     Some(previous.clone())
   }

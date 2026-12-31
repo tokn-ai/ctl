@@ -1133,6 +1133,7 @@ export interface OpenAttachmentRequest {
 
 export interface OpenAttachmentResponse {
   attachment_id: string;
+  history_windows?: boolean;
   session: SessionSummary;
   replay_from: Sequence;
   history_gap: boolean;
@@ -1591,13 +1592,15 @@ export interface CachedSessionPresentation {
   terminal_id: string;
   checkpoint: TerminalCheckpoint;
   history: string[];
+  history_deferred?: boolean;
+  rows?: TerminalHistoryRow[];
   history_generation?: string;
   history_gap: boolean;
   history_limited?: boolean;
 }
 export type SessionArchiveMode = "close_tab" | "before_terminate" | "finish" | "use_saved";
 export type SessionCacheAction =
-  | { kind: "load"; host_key: string; session_id: string; terminal_id?: string }
+  | { kind: "load"; host_key: string; session_id: string; terminal_id?: string; full_history?: boolean }
   | { kind: "archive"; host_key: string; session_id: string; reason: string; layout?: ViewLayout; target?: ConnectionTarget; mode?: SessionArchiveMode };
 export type SessionCacheResponse =
   | { kind: "loaded"; cache: CachedSessionPresentation | null }

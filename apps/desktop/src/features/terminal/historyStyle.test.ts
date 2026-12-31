@@ -3,6 +3,24 @@ import { Terminal } from "@xterm/headless";
 import { captureHistoryRow, historyRowAnsi } from "./historyStyle";
 
 describe("history style validation", () => {
+  it("coalesces equal attributes across wide and combined cells and distinguishes RGB from indexed colors", async () => {
+    const source = new Terminal({ cols: 20, rows: 1, allowProposedApi: true });
+    const text = "\x1b[38;5;2m界e\u0301Q\x1b[38;2;0;0;2mXY\x1b[0m \x1b[4mZ";
+    await new Promise<void>((resolve) => source.write(text, resolve));
+    const row = captureHistoryRow(source.buffer.normal.getLine(0), false);
+    expect(row).toEqual({
+      text: "界e\u0301QXY Z", wrapped: false, styles: [
+        { start: 0, length: 4, style: { foreground: { kind: "indexed", index: 2 } } },
+        { start: 4, length: 2, style: { foreground: { kind: "rgb", red: 0, green: 0, blue: 2 } } },
+        { start: 7, length: 1, style: { underline: true } },
+      ],
+    });
+    expect(historyRowAnsi({ ...row, text: "😀e\u0301QXY Z" })).toBe(
+      "\x1b[0m\x1b[0;38;5;2m😀e\u0301Q\x1b[0m\x1b[0;38;2;0;0;2mXY\x1b[0m \x1b[0;4mZ\x1b[0m",
+    );
+    source.dispose();
+  });
+
   it("roundtrips xterm's simultaneous bold and faint attributes", async () => {
     const source = new Terminal({ cols: 4, rows: 1, allowProposedApi: true });
     const restored = new Terminal({ cols: 4, rows: 1, allowProposedApi: true });

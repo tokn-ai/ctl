@@ -512,7 +512,20 @@ batches output writes and serializes access with a cross-process lock.
   remain readable.
 
 Opening a saved pane shows its local preview while the desktop requests a
-fresh checkpoint. During synchronization, the desktop keeps the previous
+fresh checkpoint. The preview includes at most 64 logical lines or 16 KiB
+of scrollback, whichever comes first. If the daemon is offline, scrolling
+near the top, searching or selecting all loads the remaining local history
+for that checkpoint. A deferred read does not indicate a history gap.
+
+With `ctmux` 1.5.36 or later the desktop keeps four screens or 256 rows of
+scrollback in a live xterm pane, whichever is larger, up to the daemon's
+limit. Scrolling near the top requests a larger window. Find and Select All
+request all available rows. While you review output, the pane keeps room
+for incoming rows. After you return to the bottom and finish searching or
+selecting, the next write restores the live budget. Older daemons keep the
+full buffer. See [desktop scrollback performance](xterm-scrollback.md).
+
+During synchronization, the desktop keeps the previous
 verified row file for the same pane and history generation. If the app exits,
 the next launch can still show those rows with the latest screen. The short
 checkpoint preview may overlap the saved rows, so only output received after

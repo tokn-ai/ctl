@@ -7,109 +7,10 @@ use zeroize::Zeroizing;
 
 use super::*;
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(2);
-
 #[cfg(unix)]
 mod discovery;
 
-#[test]
-fn distinct_immutable_containers_are_not_hidden_by_a_reused_profile_id() {
-  let mut snapshot = VpnSnapshot {
-    connections: vec![VpnStatus {
-      vpn_id: Some("profile".into()),
-      container_id: Some("first".into()),
-      ..VpnStatus::default()
-    }],
-    ..VpnSnapshot::default()
-  };
-  merge_discovered(
-    &mut snapshot,
-    vec![VpnStatus {
-      vpn_id: Some("profile".into()),
-      container_id: Some("second".into()),
-      ..VpnStatus::default()
-    }],
-  );
-  assert_eq!(snapshot.connections.len(), 2);
-}
-
-#[test]
-fn unverified_login_keeps_the_identity_but_discards_the_sign_in_prompt() {
-  let local = VpnSnapshot {
-    connections: vec![VpnStatus {
-      provider: VpnProvider::Tailscale,
-      vpn_id: Some("profile".into()),
-      container_id: Some("immutable-id".into()),
-      auth_url: Some("https://login.tailscale.com/a/example".into()),
-      message: Some("Sign in to Tailscale in your browser".into()),
-      state: VpnState::Starting,
-      locally_connected: Some(true),
-      ..VpnStatus::default()
-    }],
-    ..VpnSnapshot::default()
-  };
-  let mut unverified = local.connections[0].clone();
-  mark_unverified(&mut unverified);
-  assert_eq!(unverified.auth_url, None);
-  assert_eq!(unverified.message, None);
-
-  let status = released_without_inventory(&local, "profile").unwrap();
-  assert_eq!(status.container_id, local.connections[0].container_id);
-  assert_eq!(status.auth_url, None);
-  assert_eq!(status.state, VpnState::Starting);
-  assert_eq!(status.locally_connected, Some(false));
-  assert!(status.status_unavailable);
-  assert!(released_without_inventory(&local, "foreign").is_err());
-}
-
-#[test]
-fn shared_inventory_preserves_local_interest_and_updates_container_readiness() {
-  let local = VpnStatus {
-    vpn_id: Some("profile".into()),
-    container_id: Some("immutable-id".into()),
-    locally_connected: Some(true),
-    running: true,
-    state: VpnState::Connected,
-    endpoint: Some("socks5h://127.0.0.1:54321".into()),
-    ..VpnStatus::default()
-  };
-  let mut snapshot = VpnSnapshot {
-    connections: vec![local.clone()],
-    ..VpnSnapshot::default()
-  };
-  let observed = VpnStatus {
-    state: VpnState::Starting,
-    running: false,
-    endpoint: None,
-    locally_connected: Some(false),
-    ..local
-  };
-  merge_discovered(&mut snapshot, vec![observed]);
-  assert_eq!(snapshot.connections.len(), 1);
-  assert_eq!(snapshot.connections[0].locally_connected, Some(true));
-  assert_eq!(snapshot.connections[0].connection_id, None);
-  assert!(!snapshot.connections[0].running);
-  assert_eq!(snapshot.connections[0].endpoint, None);
-}
-
-#[test]
-fn discovered_containers_remain_visible_after_local_interest_is_released() {
-  let mut snapshot = VpnSnapshot::default();
-  let foreign = VpnStatus {
-    vpn_id: Some("profile".into()),
-    container_id: Some("immutable-id".into()),
-    locally_connected: Some(false),
-    shared_container: true,
-    running: true,
-    state: VpnState::Connected,
-    ..VpnStatus::default()
-  };
-  merge_discovered(&mut snapshot, vec![foreign.clone()]);
-  merge_discovered(&mut snapshot, vec![foreign]);
-  assert_eq!(snapshot.connections.len(), 1);
-  assert_eq!(snapshot.connections[0].locally_connected, Some(false));
-  assert_eq!(snapshot.connections[0].state, VpnState::Connected);
-}
+const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Probe {
@@ -145,7 +46,6 @@ impl FakeLease {
         status: VpnStatus {
           running: true,
           endpoint: Some("socks5h://127.0.0.1:54321".to_owned()),
-          container_name: Some("test-vpn".to_owned()),
           state: VpnState::Connected,
           ..VpnStatus::default()
         },
@@ -256,10 +156,7 @@ impl TestFixture {
 }
 
 fn startup_cancellation(config: Config) -> oneshot::Receiver<()> {
-  match config {
-    Config::Tun(config) => config.cancellation.unwrap(),
-    Config::Tailscale(config) => config.cancellation.unwrap(),
-  }
+  config.cancellation.unwrap()
 }
 
 struct TestEnvFile(PathBuf);
@@ -510,7 +407,7 @@ async fn owner_shutdown_cancels_pending_start_and_answers_its_request() {
 }
 
 #[tokio::test]
-async fn dropping_owner_releases_the_active_container_lease() {
+async fn dropping_owner_releases_the_active_worker() {
   let mut fixture = TestFixture::new();
   let _exit = fixture.start_ready().await;
   drop(fixture.owner);
@@ -519,7 +416,7 @@ async fn dropping_owner_releases_the_active_container_lease() {
 }
 
 #[tokio::test]
-async fn closing_all_request_handles_shuts_down_the_container() {
+async fn closing_all_request_handles_shuts_down_the_worker() {
   let mut fixture = TestFixture::new();
   let _exit = fixture.start_ready().await;
   drop(fixture.service);
@@ -819,15 +716,14 @@ async fn browser_login_remains_owned_and_idempotent_until_stop_or_daemon_shutdow
 }
 
 #[tokio::test]
-async fn stopping_a_tailscale_start_waits_for_the_provider_to_release_its_container() {
+async fn stopping_a_tailscale_start_waits_for_the_provider_to_release_its_worker() {
   let (cleanup_ready, mut cleanup_started) = mpsc::unbounded_channel();
   let (cleanup_done, mut cleanup_finish) = mpsc::unbounded_channel();
   let cleanup_gate = Arc::new(Mutex::new(Some(oneshot::channel::<()>())));
   let gate = Arc::clone(&cleanup_gate);
   let (service, mut owner) = spawn_with(move |config| {
-    let Config::Tailscale(mut config) = config else {
-      unreachable!()
-    };
+    let mut config: Config = config;
+    assert_eq!(config.provider(), VpnProvider::Tailscale);
     let cancellation = config.cancellation.take().unwrap();
     let (done, wait) = gate.lock().unwrap().take().unwrap();
     cleanup_done.send(done).unwrap();
@@ -879,7 +775,7 @@ async fn stopping_a_tailscale_start_waits_for_the_provider_to_release_its_contai
 }
 
 #[tokio::test]
-async fn forgetting_a_preparing_or_connected_identity_is_rejected_before_engine_access() {
+async fn forgetting_a_preparing_or_connected_identity_is_rejected_before_storage_access() {
   let mut fixture = TestFixture::new();
   let connection = VpnConnection {
     connection_id: "tailnet-test".into(),

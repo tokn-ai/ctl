@@ -269,7 +269,7 @@ host metadata as evidence of a currently running agent.
 ctld restart pins a lifecycle stream to an instance and verifies the selected
 replacement before confirmation. Native confirmation tokens are window-scoped,
 expire, and can be consumed once. On confirmation, the same owner and replacement
-are rechecked. The daemon stops accepting requests, releases its VPN heartbeat interests and drains owned
+are rechecked. The daemon stops accepting requests, shuts down VPN workers and drains owned
 forwards, releases its endpoint, and closes the pinned stream before replacement
 startup. The client verifies a fresh instance with matching build and protocol.
 Legacy owners are inspected where possible but never stopped by process-name or
@@ -295,34 +295,31 @@ actors against the original environment and session before reporting success.
 ### Managed VPNs
 
 `ctl vpn create` opens a provider-specific questionnaire and saves a private
-OpenConnect, OpenVPN, or Tailscale profile without starting a daemon or container.
+OpenConnect, OpenVPN, or Tailscale profile without starting a daemon or VPN.
 The desktop editor also saves new OpenConnect and OpenVPN profiles offline.
 Desktop Tailscale creation requires enrollment. The CLI and desktop validate
-a self-contained [OpenVPN profile](../docker/openvpn/README.md) before asking
+a self-contained [OpenVPN profile](vpn.md) before asking
 for separate credentials. The native validation result identifies required,
 optional or inline credentials without echoing keys or passwords.
 
-`ctl vpn start NAME_OR_ID` asks the local `ctld` to acquire heartbeat interest in
-the saved profile's container, starting the daemon and recreating a missing
-container when needed. Its SOCKS5 listener uses a
+`ctl vpn start NAME_OR_ID` asks the local `ctld` to start or reuse one
+`vpnd` worker for the saved profile. Its SOCKS5 listener uses a
 random loopback port, printed in a readable connection-status table after the VPN and
 proxy are ready. Create, start, list, stop, and remove accept `--json` for
 machine-readable output. Create remains interactive and returns only saved metadata, with prompts
-on stderr. `ctl vpn list` combines saved profiles with local interests and compatible
-shared containers, retaining runtime entries without saved profiles. Its JSON
+on stderr. `ctl vpn list` combines saved profiles with the selected broker's workers, retaining runtime entries without saved profiles. Its JSON
 snapshot adds sanitized merged `entries` to the runtime `connections`, capability
 fields, and discovery warnings. Saved metadata excludes OpenVPN profile contents,
 passwords, and URL credentials, paths, queries, and fragments. A saved profile
 without a runtime connection is disconnected only when inventory is complete; otherwise it is
 unavailable. If saved profiles cannot be read, runtime entries remain available with
 `profile_warnings`. `ctl vpn stop NAME_OR_ID` accepts a saved profile's exact ID
-or unique exact name, or a runtime VPN ID, and releases only the selected local
-interest while keeping the broker running. An omitted start selector opens a
+or unique exact name, or a runtime VPN ID, and stops only the selected worker while keeping the broker running. An omitted start selector opens a
 picker in an interactive terminal. An omitted stop selector opens a picker when
 the daemon reports `supports_multiple: true`; a legacy daemon's single local
 connection uses untargeted stop directly. Scripts must specify a start selector;
 an untargeted stop requires zero or one local connection.
-List, stop, and remove never start a daemon. An absent daemon or incomplete engine
+List, stop, and remove never start a daemon. An absent daemon or incomplete
 inventory reports a discovery warning. Local VPN commands use the owner-only
 IPC endpoint selected by `CTLD_VPN_SOCKET_PATH`, falling back to
 `CTLD_SOCKET_PATH`. `ctl --host HOST vpn list/start/stop` selects a saved SSH
@@ -335,7 +332,7 @@ daemon or a prerequisite VPN.
 `ctl vpn remove NAME_OR_ID` deletes a saved profile after interactive
 confirmation, defaulting to No. It resolves an exact profile ID before a unique
 exact name; an omitted selector opens a saved-profile picker. There is no `--yes`
-bypass, including with `--json`. Removal retains Tailscale identity volumes and
+bypass, including with `--json`. Removal retains Tailscale identities and
 does not revoke devices in the remote tailnet. Choosing No or cancelling makes
 no IPC request or write. Editing or deleting an existing profile requires
 complete local inventory from an owner supporting that provider and a stopped
@@ -350,14 +347,15 @@ Remove never starts ctld or stops a VPN. JSON success contains exactly `removed:
 The desktop and CLI share a locked, bounded profile store and atomically replace
 the private `vpns.json` file. Native profile reads return metadata and
 password-presence flags, and desktop writes check hashed revisions.
-The file can contain passwords and private keys. Both clients use the shared
+The complete profile document is encrypted, including passwords and private keys. Both clients use the shared
 `ctl-ipc::vpn` client. CLI start resolves an exact saved profile ID before a unique
 exact name, then connects through that client. The default location is
 `~/.tokn/ctl/vpns.json`. `CTL_VPNS_PATH` selects another file.
-OpenConnect structured starts send the configuration to the container
-over its attached stdin; the container writes a mode-0600 environment file on
-private tmpfs. No generated credential file is left on the host. Saved CLI
-profiles use the same stdin/tmpfs flow. Cancellable preparation keeps status and
+A validated legacy file is re-read under the writer lock before an atomic
+schema 3 migration. The OS credential store or a private headless Linux file
+protects its random encryption key. See [credential storage](vpn.md#credential-storage).
+The broker writes the selected settings to the worker through private stdin.
+Cancellable preparation keeps status and
 stop responsive. Status
 lists each runtime ID, saved connection ID, gateway origin, and username from
 its actual startup snapshot. Each entry independently prepares, starts, connects,
@@ -377,67 +375,38 @@ overlaps. Remote controls query the gateway only on request and use the
 account identity received in that SSH exchange for subsequent actions.
 Signed development uses an isolated daemon endpoint unless
 `CTLD_VPN_SOCKET_PATH` selects another daemon for native VPN operations.
-Every ctld discovers the same protocol-compatible containers for its user and
-engine. `locally_connected` distinguishes local interest from passive discovery.
-Containers without the current protocol and ownership labels are unsupported
-and excluded from inventory. Overlapping status requests can share an in-flight
-container scan. The daemon never reuses a completed scan or one preceding a
-change in heartbeat interest. When a connection cannot be verified, the daemon
-marks its status unavailable and withholds the endpoint and login URL.
-For connected leases in WSL, the daemon inspects known immutable container IDs
-while it lists the user's containers. It waits for both results before running
-the provider health check and discards inspections for IDs absent from the list.
-This scan has a 4.25-second budget within the five-second client request.
-OpenConnect and OpenVPN verify the image's protocol label on the VPN owner before
-sending credentials and use its immutable image ID, so a mutable tag cannot replace the
-verified image. Adopting a compatible running container does not require that
-image tag to remain installed. Tailscale installs the shared scripts from the
-daemon's embedded entrypoint.
-Connect takes interest even when a compatible container is already running;
-Disconnect releases it and keeps globally running status visible. Status never
-renews interest. Closing the app
-does not terminate a durable daemon or its renewal tasks.
+The lease registry owns one worker per profile. Each worker binds its own
+loopback listener and reports login, approval, readiness, connectivity checks
+and typed errors on a private pipe. The broker verifies login URLs and
+endpoints before publishing them. It keeps configuration, raw logs and
+Tailscale keys off argv and out of status responses. Closing the pipe cancels
+the session. Windows also owns the process tree through a Job Object.
+On Windows, OpenVPN and Tailscale use native workers and OpenConnect runs a
+Linux worker in the default WSL distribution.
 
-Tailscale uses the same per-profile owner and stable route IDs. Profiles carry a
-provider tag; schema 1 OpenConnect files are read without rewriting and migrate
-to schema 2 on a successful mutation. Tailscale settings contain only an optional
-device hostname and an `accept_routes` preference. Its node identity lives in a
-durable Docker volume keyed by the local owner and profile ID. Disconnect and
-profile deletion retain that volume. Container names reserve each identity
-exclusively. User, protocol, profile, and routing-settings labels permit
-compatible reuse across daemons. Creation tokens allow cancellation to remove
-only its own still-Created reservation; running containers are never force-removed.
-Container inspection parses typed
-JSON from Docker and Podman, including their ID spelling variants, without
-engine-specific Go template assumptions.
+An encrypted tsnet state file per host and profile retains the device identity
+across restarts. A file lock held by the owner prevents concurrent use and
+protects cleanup operations. The new broker does not discover or adopt old
+VPN containers. Existing protocol fields still support responses from older
+owners.
 
 Desktop Tailscale setup uses a provisional, window-owned enrollment. Native code
-assigns the ID, fixes the connection settings, and checks container inventory
+assigns the ID, fixes the connection settings, and checks local inventory
 before starting asynchronously without writing `vpns.json`. The editor observes
 startup, browser sign-in, device approval, and errors. It opens the browser only
 for a current validated login URL. Once
 connected, Save inserts the exact enrolled settings without reconnecting or
 replacing its identity. Failed writes leave the enrollment available for retry.
-Cancel releases the provisional connection's heartbeat interest and removes
-only an unused local identity volume. If a container still references it or
-inventory is unavailable, the draft stays registered with Cleanup pending and
-a retry action after watchdog expiry. Close and Escape dismiss failed sign-ins
+Cancel stops the provisional worker and requests removal of the unused
+local identity. If it remains in use or inventory is unavailable, the draft
+stays registered with Cleanup pending and a retry action. Close and Escape dismiss failed sign-ins
 immediately. The editor still requests cleanup on unmount and the owner keeps
 the identity until it can verify safe removal. This does not revoke the device
 in the remote tailnet. Delayed cancellation never removes a profile that was
 already written to disk.
 
-Starting a saved Tailscale profile from the CLI or desktop app launches a pinned official
-image in userspace mode, with a random loopback SOCKS5 port and no host route
-changes. All three providers use the same in-container heartbeat watchdog. Every
-interested ctld renews through an independent engine exec addressed to an immutable
-container ID, every two seconds. A monotonic 15-second deadline expires only after
-all senders stop; startup has its own 15-second grace. Stdin EOF and creator CLI
-exit have no lifetime authority. The watchdog closes VPN and SOCKS5 services,
-then the engine removes the container. Tailscale identity volumes persist.
-Startup waits for the local service and SOCKS5 listener,
-then returns when connected or when browser sign-in or device approval is needed.
-Browser authentication can remain pending without a deadline.
+A Tailscale start returns once connected or when browser sign-in or device
+approval is needed. The worker allows up to five minutes for startup.
 Status reports `starting` plus an optional `auth_url` until Tailscale is running,
 then exposes the endpoint only while the backend and proxy are ready. Stop also
 cancels pending sign-in. The app asks native code to open sign-in by runtime or
@@ -449,11 +418,11 @@ opens sign-in on request and waits for an explicit retry of the original route.
 An absent or invalid ordinal leads to the route editor without guessing an owner.
 
 Managed Tailscale discovery uses a separate read-only request to the local
-daemon. The lease registry supplies the engine and immutable container ID of
-each ready Tailscale connection. The daemon reads peers concurrently outside
-the registry, then checks that each lease is still current. Health checks
-continue to request status without peers. Both native and managed discovery
-use the same peer filtering in `ctl-ipc`.
+daemon. The lease registry supplies a request channel to each ready Tailscale
+worker. The daemon reads peers concurrently outside the registry and checks
+channel identity again before publishing results. Stale replies are discarded
+even when the same profile has reconnected. Routine status omits peers.
+Native and managed discovery use the same peer filtering in `ctl-ipc`.
 
 The client retains only saved Tailscale profiles. It scopes each managed
 binding to the profile and the stable Tailscale node ID, so two local VPNs
@@ -468,7 +437,7 @@ IPC 11 snapshots add `supported_providers`, defaulting to OpenConnect when absen
 and `supports_tailscale_enrollment`, defaulting to false for older owners.
 The enrollment capability gates both setup and the identity-cleanup request.
 Tailscale starts check provider support on the selected owner before starting its
-container. Additive status fields retain compatibility with clients that
+worker. Additive status fields retain compatibility with clients that
 only understand the existing stopped/starting/connected/stopping states.
 
 Host methods persist an ordered `gateway_route` of reusable gateway references,

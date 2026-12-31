@@ -18,9 +18,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 
+use super::child_process::Process;
 use super::port_forwarding::ForwardUsage;
 use super::shared_forwarding::{OwnedListener, relay_stream};
-use super::ssh_process::Process;
 use super::{RequestError, SSH_PROGRAM, append_target_arguments, remote_forward_host};
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);

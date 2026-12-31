@@ -25,6 +25,7 @@ type profile struct {
 	AuthKey      string `json:"auth_key,omitempty"`
 	ControlURL   string `json:"control_url,omitempty"`
 	StateFile    string `json:"state_file,omitempty"`
+	StateKey     []byte `json:"state_key,omitempty"`
 	AcceptRoutes bool   `json:"accept_routes"`
 	ExitNode     string `json:"exit_node,omitempty"`
 }
@@ -54,6 +55,7 @@ func start(config []byte) (*node, error) {
 		return nil, err
 	}
 	clear(config)
+	defer clear(p.StateKey)
 	// Never let the caller's environment send credentials to a different
 	// profile's control server, or redirect the configured auth key.
 	if p.ControlURL == "" {
@@ -78,7 +80,7 @@ func start(config []byte) (*node, error) {
 	}
 	var err error
 	if !s.Ephemeral {
-		s.Store, err = stateStore(p.StateFile)
+		s.Store, err = stateStore(p.StateFile, p.StateKey)
 		if err != nil {
 			return nil, errors.Join(diagnostic("cannot open the private Tailscale state file"), err)
 		}
@@ -176,6 +178,9 @@ func (n *node) next() (result, error) {
 		case ipn.NeedsLogin, ipn.NeedsMachineAuth:
 			if n.ready {
 				return result{}, diagnostic("Tailscale authorization expired")
+			}
+			if *event.State == ipn.NeedsMachineAuth {
+				return result{address: "approval"}, nil
 			}
 		}
 	}

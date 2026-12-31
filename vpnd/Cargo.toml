@@ -10,7 +10,7 @@ publish = false
 
 [features]
 default = ["openvpn", "openconnect", "tailscale"]
-openvpn = ["dep:openvpn-connect", "dep:ctl-ipc"]
+openvpn = ["dep:openvpn-connect"]
 openconnect = ["dep:anyconnect", "dep:libc"]
 tailscale = ["dep:vpnd-tsnet", "dep:embed-manifest", "url/serde"]
 
@@ -20,7 +20,7 @@ base64.workspace = true
 boringtun = { version = "0.7.1", default-features = false }
 bytes = "1"
 clap.workspace = true
-ctl-ipc = { workspace = true, optional = true }
+ctl-ipc.workspace = true
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
 ipnet = "2.12.2"
 openvpn-connect = { version = "0.1.2", default-features = false, features = ["external-tun", "vendor"], optional = true }
@@ -34,6 +34,7 @@ url = "2.5.9"
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["stdio"] }
 anyconnect = { version = "0.1.2", default-features = false, features = ["static"], optional = true }
 libc = { version = "0.2.191", optional = true }
 

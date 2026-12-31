@@ -14,7 +14,10 @@ impl Fixture {
   }
 
   fn new() -> Self {
-    Self(std::env::temp_dir().join(format!("ctmux-enrollment-{}", uuid::Uuid::new_v4())))
+    let root = std::env::temp_dir().join(format!("ctmux-enrollment-{}", uuid::Uuid::new_v4()));
+    ctl_core::private_fs::create_directory(&root).unwrap();
+    ctl_core::vpn_vault::fixture_key(&root.join("vpns.json")).unwrap();
+    Self(root)
   }
 }
 impl Drop for Fixture {

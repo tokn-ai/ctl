@@ -33,6 +33,7 @@ async function fixture(t: TestContext, settings: {
   const cache = join(target_directory, "ctl-desktop-build", checkout, "cargo");
   const macos = native.endsWith("-apple-darwin");
   const windows = native.endsWith("-pc-windows-msvc");
+  const worker = join(root, windows ? "vpnd.exe" : "vpnd");
   const windows_app = join(cache, native, "debug", "ctmux-app.exe");
   const bundle_directory = join(cache, native, "debug/bundle", macos ? "macos" : "appimage");
   await mkdir(bundle_directory, { recursive: true, mode: 0o700 });
@@ -45,6 +46,7 @@ async function fixture(t: TestContext, settings: {
     assert.deepEqual(args, ["--target", native]);
     assert.equal(cwd, workspace);
     assert.equal(env.CARGO_TARGET_DIR, cache);
+    assert.equal(env.CTL_BUNDLE_VPND, worker);
     const result = { ctld: "", ctmuxd: "", "ctl-taskd": "" };
     for (const name of ["ctld", "ctmuxd", "ctl-taskd"] as const) {
       const executable = join(root, `compiled-${name}`);
@@ -62,6 +64,13 @@ async function fixture(t: TestContext, settings: {
         packages: [{ name: "ctmux-app", version: "0.1.0" }] }), stderr: "" };
     }
     if (command === "fixture-rustc") return { stdout: `host: ${native}\n`, stderr: "" };
+    if (command === "cargo" && args.includes("vpnd")) {
+      assert.equal(args[args.indexOf("--target") + 1], windows ? "x86_64-pc-windows-msvc" : native);
+      assert.equal(args[args.indexOf("--target-dir") + 1], cache);
+      if (windows) assert.ok(context.env.CL?.includes(join(workspace, "vpnd", "windows")));
+      await writeFile(worker, "vpn worker", { mode: 0o755 });
+      return { stdout: JSON.stringify({ reason: "compiler-artifact", target: { name: "vpnd", kind: ["bin"] }, executable: worker }), stderr: "" };
+    }
     if (args[0] === "--component-info") {
       const component = componentMapFixture().ctld;
       if (settings.invalid_helper) component.build.version = "0.0.0";
@@ -132,7 +141,7 @@ async function fixture(t: TestContext, settings: {
     throw new Error(`unexpected command ${command}`);
   };
   const options: DesktopBuildOptions = { workspace, output,
-    env: { ...process.env, RUSTC: "fixture-rustc", CARGO_TARGET_DIR: target_directory, CTL_DESKTOP_BUILD_CHANNEL: "nightly",
+    env: { ...process.env, RUSTC: "fixture-rustc", CTL_BUNDLE_VPND: undefined, CARGO_TARGET_DIR: target_directory, CTL_DESKTOP_BUILD_CHANNEL: "nightly",
       CTLUP_DEVELOPMENT_EXECUTABLE: signer, CTLUP_SKIP_DEVELOPMENT_SIGNING: settings.signing === "skip" ? "1" : undefined } };
   return { options, run, build, calls, signer };
 }

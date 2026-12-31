@@ -40,7 +40,7 @@ fn isolated_package_uses_archive_provenance_and_ignores_neighbours() {
   let fixture = Fixture::new();
   fixture.write("Cargo.toml", "[workspace]\n");
   fixture.write("Cargo.lock", "# enclosing workspace\n");
-  for name in ["ctl/daemon", "ctmux/process-info", "task/daemon"] {
+  for name in ["ctl/daemon", "ctmux/process-info", "task/daemon", "vpnd"] {
     fixture.write(&format!("{name}/src/lib.rs"), "// enclosing source\n");
   }
   fixture.write("ctl/core/Cargo.toml", "[package]\nname = 'tokn-ctl-core'\n");
@@ -101,10 +101,10 @@ fn embedded_assets_affect_workspace_identity_but_user_files_do_not() {
   let fixture = Fixture::new();
   fixture.write("Cargo.toml", "[workspace]\n");
   fixture.write("Cargo.lock", "# lock\n");
-  for name in ["ctl/core", "ctmux/process-info", "task/daemon"] {
+  for name in ["ctl/core", "ctmux/process-info", "task/daemon", "vpnd"] {
     fixture.write(&format!("{name}/src/lib.rs"), "// source\n");
   }
-  fixture.write("ctl/daemon/assets/vpn/heartbeat.sh", "echo heartbeat\n");
+  fixture.write("vpnd/tsnet/state.go", "package main\n");
   fixture.write("ctl/cli/skills/ctl/SKILL.md", "# bundled skill\n");
   let manifest_dir = fixture.package().join("ctl/core");
   let before = build_support::read_identity(&manifest_dir);
@@ -117,7 +117,7 @@ fn embedded_assets_affect_workspace_identity_but_user_files_do_not() {
     before.fingerprint,
     build_support::read_identity(&manifest_dir).fingerprint
   );
-  fixture.write("ctl/daemon/assets/vpn/heartbeat.sh", "echo changed\n");
+  fixture.write("vpnd/tsnet/state.go", "// changed\n");
   let script_changed = build_support::read_identity(&manifest_dir);
   assert_ne!(before.fingerprint, script_changed.fingerprint);
   fixture.write("ctl/cli/skills/ctl/SKILL.md", "# changed skill\n");

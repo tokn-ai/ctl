@@ -14,7 +14,18 @@ use crate::{
 
 /// The passive status result for a missing or stale daemon socket. The current
 /// remote VPN contract carries this condition as a discovery warning.
-pub const DAEMON_NOT_RUNNING_WARNING: &str = "The selected ctld is not running; VPN container inventory is unavailable. Connect a saved VPN or start ctld to inspect it.";
+pub const DAEMON_NOT_RUNNING_WARNING: &str =
+  "The selected ctld is not running. Connect a saved VPN or start ctld to check VPN status.";
+
+// Older remote brokers use this exact text as the passive absence signal.
+#[must_use]
+pub fn daemon_not_running_warning(value: &str) -> bool {
+  matches!(
+    value,
+    DAEMON_NOT_RUNNING_WARNING
+      | "The selected ctld is not running; VPN container inventory is unavailable. Connect a saved VPN or start ctld to inspect it."
+  )
+}
 
 impl VpnStatus {
   /// Whether this observation is ready to route traffic. A shared VPN can
@@ -39,7 +50,7 @@ pub fn parse_loopback_endpoint(endpoint: &str) -> Option<SocketAddr> {
     .filter(|address| address.ip().is_loopback() && address.port() != 0)
 }
 
-/// Selects this client's daemon; shared containers are discovered by that daemon.
+/// Selects this client’s VPN daemon.
 #[must_use]
 pub fn socket_path() -> PathBuf {
   select_socket_path(
@@ -153,9 +164,7 @@ impl Client {
   /// Returns an update hint for older owners, or discovery/connection errors.
   pub async fn ensure_tailscale_enrollment_supported(&self) -> Result<(), VpnError> {
     let snapshot = self.enrollment_capabilities().await?;
-    // A draft cannot be saved or safely discarded without container inventory.
-    // Report the discovery error before dispatching a start, while cancellation
-    // can still release the draft without contacting the failed engine.
+    // Require a complete inventory before creating an identity for a draft.
     if let Some(message) = snapshot.discovery_warnings.into_iter().next() {
       return Err(VpnError::Daemon {
         code: "vpn_discovery_incomplete".into(),
@@ -187,7 +196,7 @@ impl Client {
   /// Removes a stopped Tailscale identity belonging to this local owner.
   ///
   /// # Errors
-  /// Returns an error for active/in-use identities, old owners, or engine errors.
+  /// Returns an error for active/in-use identities, old owners, or storage errors.
   pub async fn forget_tailscale_identity(&self, connection_id: &str) -> Result<(), VpnError> {
     if connection_id.is_empty()
       || connection_id.len() > 128
@@ -235,7 +244,7 @@ impl Client {
       .map(|response| response.status)
   }
 
-  /// Lists this daemon's connections and discovered shared containers without starting it.
+  /// Lists this daemon’s connections without starting it.
   ///
   /// # Errors
   /// Returns connection, protocol, or timeout failures.

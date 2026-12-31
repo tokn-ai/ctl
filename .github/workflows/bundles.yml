@@ -138,9 +138,92 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # Build native engines once. Keeping them in the worker lets the main
+  # Linux service bundle retain its musl target and its existing manifest.
+  vpn-workers:
+    name: VPN worker (${{ matrix.target }})
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      # Vendored OpenSSL otherwise looks for a CA store under /usr/local/ssl.
+      OPENSSL_CONFIG_DIR: /etc/ssl
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: vpnd/tsnet/go.mod
+          cache-dependency-path: vpnd/tsnet/go.sum
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vpnd-${{ matrix.target }}
+      - name: Install native Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake jq libclang-dev pkg-config zlib1g-dev
+          bash scripts/ci/vpnd-linux-deps.sh "${{ matrix.target }}" >> "$GITHUB_ENV"
+      - name: Build the Unix worker
+        if: runner.os != 'Windows'
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p vpnd --features anyconnect/vendored-openssl
+          target/${{ matrix.target }}/release/vpnd --help
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dependencies=$(ldd target/${{ matrix.target }}/release/vpnd)
+            if grep -Eq 'lib(xml2|z|ssl|crypto)\.so|not found' <<< "$dependencies"; then
+              echo "$dependencies" >&2
+              exit 1
+            fi
+          fi
+      - name: Build the Windows worker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CL = "$env:CL /I`"$PWD\vpnd\windows`""
+          cargo build --locked --release --target ${{ matrix.target }} -p vpnd
+          if ($LASTEXITCODE -ne 0) { throw 'Worker build failed' }
+          & "./target/${{ matrix.target }}/release/vpnd.exe" --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpnd-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/vpnd${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          overwrite: true
+      - name: Build the OpenConnect-only WSL worker
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p vpnd --no-default-features --features openconnect,anyconnect/vendored-openssl
+          cp target/${{ matrix.target }}/release/vpnd target/vpnd-wsl
+          target/vpnd-wsl --help
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: vpnd-wsl-${{ matrix.target }}
+          path: target/vpnd-wsl
+          if-no-files-found: error
+          overwrite: true
+
   remote-agent:
     name: Remote agent (${{ matrix.target }})
-    needs: metadata
+    needs: [metadata, vpn-workers]
     strategy:
       fail-fast: false
       matrix:
@@ -186,6 +269,10 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/ci/check-agent-tls.mts
 
+      - uses: ./.github/actions/stage-vpnd
+        with:
+          target: ${{ matrix.target }}
+
       - name: Build remote components
         run: >-
           cargo build --locked --release --target ${{ matrix.target }}
@@ -218,7 +305,7 @@ jobs:
 
   remote-agent-windows:
     name: Remote agent (x86_64-pc-windows-msvc)
-    needs: metadata
+    needs: [metadata, vpn-workers]
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -241,6 +328,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: agent-x86_64-pc-windows-msvc
+
+      - uses: ./.github/actions/stage-vpnd
+        with:
+          target: x86_64-pc-windows-msvc
 
       - name: Build Windows components
         run: >-
@@ -519,7 +610,7 @@ jobs:
     if: >-
       (startsWith(github.ref, 'refs/tags/v') && needs.metadata.outputs.apple_signing_enabled == 'true') ||
       (github.event_name == 'workflow_dispatch' && inputs.build_ctld)
-    needs: metadata
+    needs: [metadata, vpn-workers]
     strategy:
       fail-fast: false
       matrix:
@@ -578,6 +669,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ctld-${{ matrix.target }}
+
+      - uses: ./.github/actions/stage-vpnd
+        with:
+          target: ${{ matrix.target }}
 
       - name: Build and sign standalone ctld
         env:
@@ -745,6 +840,10 @@ jobs:
           echo "APPLE_API_ISSUER=$APPLE_API_ISSUER_VALUE" >> "$GITHUB_ENV"
           echo "APPLE_API_KEY=$APPLE_API_KEY_VALUE" >> "$GITHUB_ENV"
           echo "APPLE_API_KEY_PATH=$notary_key" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/stage-vpnd
+        with:
+          target: ${{ matrix.target }}
 
       - name: Build and stage native daemons
         env:
@@ -921,6 +1020,10 @@ jobs:
           pattern: ${{ startsWith(github.ref, 'refs/tags/v') && github.repository == 'tokn-ai/ctl' && 'ctl-agent-published-bundle-set' || 'ctl-agent-{bundle-set,windows-bundle-set}' }}
           path: apps/desktop/src-tauri/resources/agent-bundles
           merge-multiple: true
+
+      - uses: ./.github/actions/stage-vpnd
+        with:
+          target: ${{ matrix.target }}
 
       - name: Build native desktop companions and updater
         run: |

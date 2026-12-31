@@ -2,7 +2,9 @@
 
 `vpnd` runs one VPN profile per process. Applications opt in by using its loopback SOCKS5 proxy. The daemon exchanges IP packets in userspace, requires no administrative privileges or system TUN adapter, and leaves host routes and DNS alone. It starts no Docker, Podman, or separate VPN clients.
 
-This standalone preview has its own JSON input. Starting it does not change the desktop, `ctld`, existing VPN profiles or running connections.
+The CLI and desktop use `vpnd` through `ctld` for [managed VPNs](../docs/vpn.md).
+This page covers standalone use. The standalone JSON input and optional
+Tailscale state file are separate from ctl's encrypted profiles and identities.
 
 ## Build
 
@@ -14,7 +16,7 @@ cargo test --locked -p vpnd
 target/debug/vpnd --help
 ```
 
-On Windows with MSVC, put MinGW-w64 GCC and GNU objcopy on PATH for the Go archive. For example, use the MSYS2 UCRT64 toolchain. Then add the bundled [TAP header](windows/tap-windows.h) to the compiler include path. OpenVPN Core includes these declarations even with an external packet interface. No TAP driver is installed or required.
+On Windows with MSVC, put MinGW-w64 GCC and GNU objcopy on PATH for the Go archive. For example, use the MSYS2 UCRT64 toolchain. On Windows 11 Arm, install the x64 Rust target with `rustup target add x86_64-pc-windows-msvc` and use the x64 C/C++ build tools. The desktop scripts build the VPN worker for x64 under emulation and keep the app and broker native. Then add the bundled [TAP header](windows/tap-windows.h) to the compiler include path. OpenVPN Core includes these declarations even with an external packet interface. No TAP driver is installed or required.
 
 ```powershell
 $env:CL = "$env:CL /I`"$PWD\vpnd\windows`""

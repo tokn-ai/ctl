@@ -1,36 +1,31 @@
 # VPN setup
 
-Read this for `ctl vpn create` settings or image errors. Runtime operations
+Read this for `ctl vpn create` settings or worker errors. Runtime operations
 are in the parent [SKILL.md](../SKILL.md), available with `ctl skill ctl-vpn`.
 
 ## Choose where the VPN runs
 
 A first VPN step runs locally. A VPN after an SSH hop runs on that hop.
-Use Docker or Podman with the same account and engine as ctld on that machine.
-For a remote owner, check `ctl --host GATEWAY vpn list` and update ctl-agent and
-ctld on the gateway if the provider is unsupported. Keep the saved profile on
-your client. Use the same owner selector for start, list and stop.
+Select that owner for start, list and stop. Use `ctl --host GATEWAY vpn list`
+to inspect a gateway. Update ctl-agent and ctld on the gateway if a required
+provider is missing. Keep the saved profile on the client.
 
-Build the image for your provider from a matching ctl source checkout on the
-VPN machine. The scripts prefer Docker and fall back to Podman.
+Release bundles include `vpnd`. A source build needs a matching worker beside
+ctld or a trusted absolute `CTL_VPND_BIN` on the VPN host. On Windows,
+OpenConnect requires the default WSL distribution and the Linux worker.
+OpenVPN and Tailscale run natively on Windows, macOS and Linux.
 
-| Provider | Setup |
-| --- | --- |
-| OpenConnect | `./docker/openconnect/run.sh build` builds `localhost/ctl-openconnect:local` |
-| OpenVPN | `./docker/openvpn/run.sh build` builds `localhost/ctl-openvpn:local` |
-| Tailscale | The engine pulls the pinned image on first use |
-
-The installed ctl binary does not include the build scripts. ctld checks
-image compatibility before sending credentials. If the image is missing or
-outdated, rebuild it in the correct engine and retry. Keep certificate
-verification enabled.
+The first successful load or save migrates older profiles to encrypted
+storage. Retain the adjacent `.key` file and the original OS credential store.
+Headless Linux uses a private key file. Unlock the original vault if access
+fails. Older clients cannot read the encrypted catalog.
 
 ## Saved OpenConnect settings
 
 Run `ctl vpn create` in an interactive terminal and choose OpenConnect. The
 questionnaire asks for a display name, gateway address, username, masked password,
 optional authentication method, and optional IPv4 connectivity-check target. Creation
-saves the profile privately without starting ctld or a container. Use
+saves the profile privately without starting ctld or vpnd. Use
 `CTL_VPNS_PATH` to select a file other than `~/.tokn/ctl/vpns.json`. Cancel
 with Ctrl-C or Esc to leave the file unchanged.
 
@@ -40,15 +35,9 @@ certificate verification remains enabled. Enter passwords literally in the
 masked prompt; never put a secret into command arguments or diagnostic output.
 
 Start the saved profile with `ctl vpn start NAME_OR_ID`. The optional target
-requests an SSH host-key handshake on port 22 after startup. Leaving it empty or
-a failing probe does not prevent the VPN/proxy from running; it does not restrict
-proxy traffic to that target. The proxy follows the container's routing table,
-including a full-tunnel default route if supplied by the VPN.
-
-ctld sends the saved configuration privately over attached stdin. The container
-generates its environment file in tmpfs; that file disappears when the container
-exits. Release all interested daemons before restarting with changed routing
-settings.
+requests an SSH banner check on port 22 through the tunnel. A failed check
+leaves the VPN connected. It does not restrict traffic to that target.
+Stop the worker before restarting with changed settings.
 
 ## OpenVPN import
 
@@ -59,14 +48,13 @@ or interactive authentication. An inline `<auth-user-pass>` block supplies both
 credentials. A bare `auth-user-pass` requires the separate masked login flow.
 Keep both the original file and saved profiles private.
 
-The Linux engine needs `/dev/net/tun` and nftables. Check the engine VM on
-Docker Desktop or Podman Machine. With split tunnels, check that VPN routes
-cover the destination and DNS servers. Retry start after correcting the tunnel.
+With split tunnels, check that VPN routes cover the destination and DNS
+servers. Retry start after correcting the tunnel.
 
 ## Tailscale sign-in
 
 Start the saved profile on the intended owner. Complete sign-in privately,
 then list on the same owner to check for pending device approval or a usable
-endpoint. Each machine keeps its own device login in a volume. Disconnecting
-retains it. An installed Tailscale client used to discover SSH devices has a
-separate login.
+endpoint. Each machine keeps an encrypted identity per profile across
+disconnects. Sign in once when moving from a container-based VPN. Any old
+volume and the system Tailscale client's login remain separate.

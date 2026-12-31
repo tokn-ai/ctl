@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({ list: vi.fn(), forget: vi.fn(), identities: vi.f
 vi.mock("../lib/tauri", () => ({ listSavedCredentials: api.list, forgetSavedCredential: api.forget, listIdentityFiles: api.identities, saveIdentityPassphrase: api.save_identity, forgetIdentityPassphrase: api.forget_identity, importCredentialMetadata: api.import_metadata }));
 
 const credential: CredentialRecord = { credential_id: "opaque-keychain-id", name: "Development", kind: "ssh_password", storage: "keychain", target: "dev.example.test", account: "developer", created_at_ms: 1000, updated_at_ms: 2000, detail: "Authorize access with Touch ID or your macOS account password.", action: "forget", vpn_connection_id: null };
-const vpn: CredentialRecord = { ...credential, credential_id: "vpn-id", name: "Work VPN", kind: "vpn_password", storage: "vpn_settings", target: "vpn.example.test", created_at_ms: null, updated_at_ms: null, detail: "Saved in private VPN settings.", action: "manage_vpn", vpn_connection_id: "work-vpn" };
+const vpn: CredentialRecord = { ...credential, credential_id: "vpn-id", name: "Work VPN", kind: "vpn_password", storage: "vpn_settings", target: "vpn.example.test", created_at_ms: null, updated_at_ms: null, detail: "Encrypted in VPN settings.", action: "manage_vpn", vpn_connection_id: "work-vpn" };
 const snapshot: CredentialsSnapshot = { metadata_import_required: false, credentials: [credential, vpn], sources: [{ source: "keychain", state: "ready", message: null }, { source: "vpn", state: "ready", message: null }], checked_at_ms: 3000 };
 const targets: CredentialTarget[] = [{ name: "Development", target: { kind: "ssh", host_id: "development", destination: "dev.example.test" } }];
 const props = () => ({ visible: true, targets, on_close: vi.fn(), on_dialog_change: vi.fn(), on_manage_vpn: vi.fn() });
@@ -39,16 +39,16 @@ describe("Credentials page", () => {
     Object.assign(value.credentials[0], { password: "hidden-password-fixture", passphrase: "hidden-passphrase-fixture", secret: "hidden-secret-fixture" });
     value.credentials.push({ ...credential, credential_id: "passphrase-id", name: "Development key", kind: "ssh_key_passphrase" });
     value.credentials.push({ ...credential, credential_id: "legacy-id", name: "Older SSH item", kind: "ssh_credential", target: null, account: null, updated_at_ms: null });
-    value.credentials.push({ ...vpn, credential_id: "tailnet-id", name: "Team network", kind: "tailscale_sign_in", storage: "container_volume", detail: "Sign-in data has not been verified." });
+    value.credentials.push({ ...vpn, credential_id: "tailnet-id", name: "Team network", kind: "tailscale_sign_in", storage: "vpn_host", detail: "Sign-in data has not been verified." });
     api.list.mockResolvedValue(value);
     const page = renderPage(<CredentialsPage {...props()} />);
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(api.list).toHaveBeenCalledWith(targets);
-    for (const label of ["SSH password", "SSH key passphrase", "Saved SSH credential", "VPN password", "Tailscale sign-in", "VPN settings", "Container volume"]) expect(screen.getByText(label)).toBeTruthy();
+    for (const label of ["SSH password", "SSH key passphrase", "Saved SSH credential", "VPN password", "Tailscale sign-in", "VPN settings", "VPN host"]) expect(screen.getByText(label)).toBeTruthy();
     for (const secret of ["hidden-password-fixture", "hidden-passphrase-fixture", "hidden-secret-fixture"]) expect(page.container.innerHTML).not.toContain(secret);
     expect(page.container.querySelector("input[type=password]")).toBeNull();
     expect(screen.queryByRole("button", { name: /reveal|copy|show password/i })).toBeNull();
-    expect(screen.getByText(/sign-in data has not been verified/i)).toBeTruthy();
+    expect(screen.getByText(/do not verify sign-in on the VPN host/i)).toBeTruthy();
     expect(screen.getAllByText("Not recorded").length).toBeGreaterThan(0);
   });
 
@@ -74,7 +74,7 @@ describe("Credentials page", () => {
     try {
       renderPage(<LocaleProvider><CredentialsPage {...options} /></LocaleProvider>);
       const label = await screen.findByText("OpenVPN 配置");
-      expect(label.title).toBe("OpenVPN 配置保存在 VPN 设置中，可在 VPN 页面管理。");
+      expect(label.title).toBe("OpenVPN 配置已加密。请在 VPN 页面管理。");
       fireEvent.click(within(label.closest("tr")!).getByRole("button"));
       expect(options.on_manage_vpn).toHaveBeenCalledWith("example-openvpn");
     } finally {

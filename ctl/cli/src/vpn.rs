@@ -191,7 +191,7 @@ async fn create(json: bool) -> Result<(), Error> {
   }
   let Some(connection) = worker(|| {
     let path = profiles::path()?;
-    let names = profiles::load(&path)?
+    let names = profiles::preview(&path)?
       .connections
       .into_iter()
       .map(|connection| connection.name)
@@ -231,7 +231,12 @@ fn choose_saved(
   if profile.is_none() && !questionnaire::available() {
     return Err(Error::TerminalRequired(action));
   }
-  let document = profiles::load(&profiles::path()?)?;
+  let path = profiles::path()?;
+  let document = if action == "start" && profile.is_some() {
+    profiles::load(&path)?
+  } else {
+    profiles::preview(&path)?
+  };
   if let Some(profile) = profile {
     return Ok(Some(profiles::resolve(document, &profile)?));
   }
@@ -259,11 +264,14 @@ fn choose_saved(
   };
   // The desktop may edit or delete a profile while the picker is open.
   // Resolve the stable ID again so the next operation uses current settings.
+  if action == "start" {
+    return Ok(Some(profiles::load_selected(&path, &id)?));
+  }
   Ok(Some(
-    profiles::load(&profiles::path()?)?
+    profiles::preview(&path)?
       .connections
       .into_iter()
-      .find(|connection| connection.connection_id == id)
+      .find(|saved| saved.connection_id == id)
       .ok_or(profiles::Error::NotFound(id))?,
   ))
 }
@@ -290,7 +298,6 @@ async fn remove(profile: Option<String>, json: bool) -> Result<(), Error> {
   else {
     return Ok(());
   };
-  #[cfg(unix)]
   profiles::require_stopped(&connection, &ctl_ipc::vpn::list().await?)?;
   let removed = worker(move || {
     profiles::remove(&profiles::path()?, &connection)?;
@@ -316,7 +323,7 @@ async fn remove(profile: Option<String>, json: bool) -> Result<(), Error> {
 }
 
 fn stop_id(selector: String) -> Result<String, Error> {
-  let document = profiles::path().and_then(|path| profiles::load(&path));
+  let document = profiles::path().and_then(|path| profiles::preview(&path));
   match document {
     Ok(document) => match profiles::resolve(document, &selector) {
       Ok(connection) => Ok(connection.connection_id),
@@ -332,7 +339,9 @@ async fn stop_options(
   client: &RuntimeClient,
 ) -> Result<Option<Vec<(String, String, String)>>, Error> {
   let snapshot = client.list().await?;
-  let document = profiles::path().and_then(|path| profiles::load(&path)).ok();
+  let document = profiles::path()
+    .and_then(|path| profiles::preview(&path))
+    .ok();
   let entries = inventory::entries(document.as_ref(), &snapshot);
   let options: Vec<_> = snapshot
     .connections
@@ -382,7 +391,7 @@ async fn list(json: bool, client: &RuntimeClient) -> Result<(), Error> {
     }
   };
   // Keep either source visible when the other cannot be observed. This query
-  // never starts ctld or acquires an interest in a shared container.
+  // never starts ctld or launches a VPN worker.
   let runtime = match client.list().await {
     Ok(runtime) => runtime,
     #[cfg(windows)]

@@ -5,27 +5,19 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnSnapshot, VpnState, VpnStatus};
-use tokio::sync::{OnceCell, mpsc, oneshot};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::openconnect::{self, Metadata};
-use crate::vpn_engine::{self, ContainerEngine};
-use crate::{openvpn, tailscale};
+use crate::{tailscale, vpnd};
 
 type Reply = oneshot::Sender<Result<VpnStatus, String>>;
-type PendingDiscovery = OnceCell<Result<crate::vpn_container::Inventory<VpnStatus>, String>>;
-type LocalSnapshot = (VpnSnapshot, Arc<PendingDiscovery>);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_WAITING_REPLIES: usize = 16;
-// Leave time to return a warning inside the five-second status request even
-// when the first scan must probe several Windows and WSL engines.
-const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(4750);
-
 enum Request {
   Start {
     source: Source,
@@ -36,7 +28,7 @@ enum Request {
     allow_openvpn: bool,
     reply: Reply,
   },
-  List(oneshot::Sender<Result<LocalSnapshot, String>>),
+  List(oneshot::Sender<Result<VpnSnapshot, String>>),
   TailscaleSources(oneshot::Sender<Result<Vec<tailscale::PeerSource>, String>>),
   ForgetTailscaleIdentity {
     connection_id: String,
@@ -47,9 +39,6 @@ enum Request {
 #[derive(Clone)]
 pub(super) struct VpnService {
   requests: mpsc::Sender<Request>,
-  discover_containers: bool,
-  #[cfg(test)]
-  fixture_engine: Option<ContainerEngine>,
 }
 
 impl VpnService {
@@ -75,22 +64,15 @@ impl VpnService {
     &self,
     source: Source,
   ) -> Result<(VpnStatus, VpnSnapshot), String> {
-    let mut status = self.start_source(source).await?;
+    let status = self.start_source(source).await?;
     let snapshot = self.list().await?;
-    // Rejoining an existing lease can return its cached startup state. Always
-    // use the current probe of the same container for the action reply too.
-    if let Some(id) = &status.container_id {
-      if let Some(observed) = snapshot
-        .connections
-        .iter()
-        .find(|item| item.container_id.as_ref() == Some(id))
-      {
-        status.clone_from(observed);
-      } else {
-        mark_unverified(&mut status);
-      }
-    }
-    Ok((status, snapshot))
+    let current = snapshot
+      .connections
+      .iter()
+      .find(|item| item.vpn_id == status.vpn_id)
+      .cloned()
+      .ok_or_else(|| "VPN stopped during startup".to_owned())?;
+    Ok((current, snapshot))
   }
 
   #[cfg(test)]
@@ -109,25 +91,11 @@ impl VpnService {
       .map(|(status, _)| status)
   }
 
-  #[cfg(all(test, unix))]
-  pub(super) fn disable_discovery_for_test(&mut self) {
-    self.discover_containers = false;
-  }
-
   pub(super) async fn stop_for_contract(
     &self,
     vpn_id: Option<String>,
     allow_openvpn: bool,
   ) -> Result<(VpnStatus, VpnSnapshot), String> {
-    let (mut local, _) = self.local_list().await?;
-    local
-      .connections
-      .retain(|status| allow_openvpn || status.provider != VpnProvider::Openvpn);
-    let selected = vpn_id.clone().or_else(|| {
-      (local.connections.len() == 1)
-        .then(|| local.connections[0].vpn_id.clone())
-        .flatten()
-    });
     let (reply, result) = oneshot::channel();
     let released = self
       .request(
@@ -139,29 +107,7 @@ impl VpnService {
         result,
       )
       .await?;
-    // One post-release scan supplies the action reply and the wire snapshot.
-    // Releasing one daemon's interest does not promise global disconnection.
-    let snapshot = self.list().await?;
-    if self.discover_containers
-      && let Some(id) = selected
-    {
-      if let Some(status) = snapshot.connections.iter().find(|status| {
-        status.vpn_id.as_deref() == Some(&id)
-          && (allow_openvpn || status.provider != VpnProvider::Openvpn)
-      }) {
-        let mut status = status.clone();
-        if status.locally_connected == Some(false) && status.state != VpnState::Stopped {
-          status.message = Some(
-            "This ctld no longer keeps the VPN active. The shared container can run until the last heartbeat expires.".into(),
-          );
-        }
-        return Ok((status, snapshot));
-      }
-      if !snapshot.discovery_warnings.is_empty() {
-        return Ok((released_without_inventory(&local, &id)?, snapshot));
-      }
-    }
-    Ok((released, snapshot))
+    Ok((released, self.list().await?))
   }
 
   #[cfg(test)]
@@ -177,12 +123,11 @@ impl VpnService {
     )
   }
 
-  // A daemon restart releases only this owner's leases. Passive component
-  // checks should never have to wake WSL or wait for a container engine.
   pub(super) async fn active_local_count(&self) -> Result<usize, String> {
-    let (snapshot, _) = self.local_list().await?;
     Ok(
-      snapshot
+      self
+        .list()
+        .await?
         .connections
         .iter()
         .filter(|status| {
@@ -193,72 +138,10 @@ impl VpnService {
   }
 
   pub(super) async fn list(&self) -> Result<VpnSnapshot, String> {
-    let (mut snapshot, discovery) = self.local_list().await?;
-    if !self.discover_containers {
-      return Ok(snapshot);
-    }
-    let discovered = discovery
-      .get_or_init(|| async {
-        tokio::time::timeout(DISCOVERY_TIMEOUT, self.discover(&snapshot.connections))
-          .await
-          .map_err(|_| "Checking Docker or Podman timed out. Refresh to retry.".to_owned())?
-      })
-      .await;
-    // Only a fresh observation of the same immutable container can establish
-    // readiness. Failed inspections leave just those leases unverified.
-    for status in &mut snapshot.connections {
-      if status.container_id.is_some() {
-        mark_unverified(status);
-      }
-    }
-    match discovered {
-      Ok(inventory) => {
-        if inventory.incomplete {
-          snapshot
-            .discovery_warnings
-            .push("Some VPN containers could not be checked. Refresh to retry.".into());
-        }
-        merge_discovered(&mut snapshot, inventory.items.clone());
-      }
-      Err(error) => snapshot
-        .discovery_warnings
-        .push(format!("Could not discover shared VPN containers: {error}")),
-    }
-    Ok(snapshot)
-  }
-
-  async fn engine(&self) -> io::Result<ContainerEngine> {
-    #[cfg(test)]
-    if let Some(engine) = &self.fixture_engine {
-      return Ok(engine.clone());
-    }
-    vpn_engine::find_engine().await
-  }
-
-  async fn discover(
-    &self,
-    local: &[VpnStatus],
-  ) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
-    let engine = self.engine().await.map_err(|error| error.to_string())?;
-    let mut inventory = crate::vpn_container::list(&engine, local, observe_container)
-      .await
-      .map_err(|error| error.to_string())?;
-    inventory.items.sort_by(|left, right| {
-      left
-        .vpn_id
-        .cmp(&right.vpn_id)
-        .then_with(|| left.container_id.cmp(&right.container_id))
-    });
-    Ok(inventory)
-  }
-
-  async fn local_list(&self) -> Result<LocalSnapshot, String> {
     let (reply, result) = oneshot::channel();
     self.request(Request::List(reply), result).await
   }
 
-  // Copy only active leases. Peer queries run outside the actor and never
-  // enumerate unrelated engines, start a container, or acquire an interest.
   pub(super) async fn tailscale_sources(&self) -> Result<Vec<tailscale::PeerSource>, String> {
     let (reply, result) = oneshot::channel();
     self.request(Request::TailscaleSources(reply), result).await
@@ -294,35 +177,6 @@ impl VpnService {
   }
 }
 
-fn mark_unverified(status: &mut VpnStatus) {
-  // Retain the lease identity and last known phase for the UI. A cached
-  // endpoint or login link must never authorize a new connection.
-  status.status_unavailable = true;
-  status.running = false;
-  status.endpoint = None;
-  status.auth_url = None;
-  status.message = None;
-}
-
-fn released_without_inventory(local: &VpnSnapshot, id: &str) -> Result<VpnStatus, String> {
-  let Some(previous) = local
-    .connections
-    .iter()
-    .find(|status| status.vpn_id.as_deref() == Some(id))
-  else {
-    return Err(
-      "This ctld has no connection to release; shared VPN status could not be checked".into(),
-    );
-  };
-  let mut status = previous.clone();
-  status.locally_connected = Some(false);
-  mark_unverified(&mut status);
-  status.message = Some(
-    "This ctld released the VPN. Refresh when the container engine is available to check whether the VPN is still shared.".into(),
-  );
-  Ok(status)
-}
-
 pub(super) struct VpnOwner {
   shutdown: Option<oneshot::Sender<()>>,
   task: Option<JoinHandle<()>>,
@@ -334,7 +188,7 @@ impl VpnOwner {
       let _ = shutdown.send(());
     }
     // Keep the handle owned while awaiting: cancelling this method must still
-    // allow Drop to abort the actor and release every container lease.
+    // allow Drop to abort the actor and release every VPN lease.
     if let Some(task) = &mut self.task {
       let _ = task.await;
     }
@@ -351,59 +205,29 @@ impl Drop for VpnOwner {
 }
 
 pub(super) fn spawn() -> (VpnService, VpnOwner) {
-  let (mut service, owner) = spawn_with(start_provider);
-  service.discover_containers = true;
-  (service, owner)
+  spawn_with(vpnd::start)
 }
 
-enum Config {
-  Tun(openconnect::Config),
-  Tailscale(tailscale::Config),
+pub(super) struct Config {
+  pub(super) settings: VpnSettings,
+  pub(super) connection_id: Option<String>,
+  pub(super) metadata: Metadata,
+  pub(super) cancellation: Option<oneshot::Receiver<()>>,
 }
 
 impl Config {
   fn cancellation(&mut self) -> oneshot::Sender<()> {
-    match self {
-      Self::Tun(config) => {
-        let (cancel, cancellation) = oneshot::channel();
-        config.cancellation = Some(cancellation);
-        cancel
-      }
-      Self::Tailscale(config) => {
-        let (cancel, cancellation) = oneshot::channel();
-        config.cancellation = Some(cancellation);
-        cancel
-      }
-    }
-  }
-  fn metadata(&self) -> Metadata {
-    match self {
-      Self::Tun(config) => config.metadata.clone(),
-      Self::Tailscale(_) => Metadata::default(),
-    }
+    let (cancel, cancellation) = oneshot::channel();
+    self.cancellation = Some(cancellation);
+    cancel
   }
 
-  fn provider(&self) -> VpnProvider {
-    match self {
-      Self::Tun(config) => config.runtime.provider,
-      Self::Tailscale(_) => VpnProvider::Tailscale,
+  pub(super) fn provider(&self) -> VpnProvider {
+    match self.settings {
+      VpnSettings::Openconnect { .. } => VpnProvider::Openconnect,
+      VpnSettings::Openvpn { .. } => VpnProvider::Openvpn,
+      VpnSettings::Tailscale { .. } => VpnProvider::Tailscale,
     }
-  }
-}
-
-enum ManagedVpn {
-  Tun(Box<openconnect::ManagedVpn>),
-  Tailscale(Box<tailscale::ManagedVpn>),
-}
-
-async fn start_provider(config: Config) -> io::Result<ManagedVpn> {
-  match config {
-    Config::Tun(config) => openconnect::start(config)
-      .await
-      .map(|vpn| ManagedVpn::Tun(Box::new(vpn))),
-    Config::Tailscale(config) => tailscale::start(config)
-      .await
-      .map(|vpn| ManagedVpn::Tailscale(Box::new(vpn))),
   }
 }
 
@@ -411,102 +235,13 @@ fn unavailable() -> String {
   "ctld VPN service is shutting down".to_owned()
 }
 
-pub(super) async fn observe_container(
-  container: crate::vpn_container::ContainerDescriptor,
-) -> VpnStatus {
-  let mut status = match container.metadata.provider {
-    VpnProvider::Openconnect | VpnProvider::Openvpn => {
-      openconnect::discovered_status(&container).await
-    }
-    VpnProvider::Tailscale => container.basic_status(),
-  };
-  if container.running
-    && container.metadata.provider == VpnProvider::Tailscale
-    && let Some(port) = container.port
-  {
-    let observed =
-      tailscale::discovered_status(&container.engine, &container.id, &container.name, port).await;
-    status.running = observed.running;
-    status.state = observed.state;
-    status.endpoint = observed.endpoint;
-    status.auth_url = observed.auth_url;
-    status.hostname = observed.hostname;
-    status.tailnet = observed.tailnet;
-    status.username = observed.username;
-    status.message = observed.message;
-  }
-  status.locally_connected = Some(false);
-  status
-}
-
-fn merge_discovered(snapshot: &mut VpnSnapshot, discovered: Vec<VpnStatus>) {
-  for status in discovered {
-    let existing = snapshot.connections.iter_mut().find(|local| {
-      status
-        .container_id
-        .as_ref()
-        .is_some_and(|id| local.container_id.as_ref() == Some(id))
-        || ((status.container_id.is_none() || local.container_id.is_none())
-          && status
-            .vpn_id
-            .as_ref()
-            .is_some_and(|id| local.vpn_id.as_ref() == Some(id)))
-    });
-    if let Some(local) = existing {
-      // A live container inspection is fresher than a provider's cached startup
-      // result. Keep this daemon's interest and its profile association.
-      if status.container_id.is_some() && status.container_id == local.container_id {
-        let locally_connected = local.locally_connected;
-        let connection_id = local.connection_id.clone();
-        *local = status;
-        local.locally_connected = locally_connected;
-        local.connection_id = connection_id;
-      }
-    } else {
-      snapshot.connections.push(status);
-    }
-  }
-}
-
-// The private lease boundary lets lifecycle tests exercise the actor without
-// starting Docker or making a real VPN connection.
-trait Lease: Send {
+pub(super) trait Lease: Send {
   fn status(&self) -> VpnStatus;
   fn tailscale_source(&self) -> Option<tailscale::PeerSource> {
     None
   }
   fn exited(&mut self) -> impl Future<Output = io::Result<()>> + Send;
   fn shutdown(&mut self) -> impl Future<Output = ()> + Send;
-}
-
-impl Lease for ManagedVpn {
-  fn tailscale_source(&self) -> Option<tailscale::PeerSource> {
-    match self {
-      Self::Tailscale(lease) => lease.peer_source(),
-      Self::Tun(_) => None,
-    }
-  }
-
-  fn status(&self) -> VpnStatus {
-    match self {
-      Self::Tun(lease) => lease.status(),
-      Self::Tailscale(lease) => lease.status(),
-    }
-  }
-
-  async fn exited(&mut self) -> io::Result<()> {
-    match self {
-      Self::Tun(lease) => lease.exited().await.map(|_| ()),
-      Self::Tailscale(lease) => lease.exited().await.map(|_| ()),
-    }
-  }
-
-  async fn shutdown(&mut self) {
-    match self {
-      Self::Tun(lease) => lease.shutdown().await,
-      Self::Tailscale(lease) => lease.shutdown().await,
-    }
-  }
 }
 
 pub(super) enum Source {
@@ -667,7 +402,7 @@ where
             .map_err(|error| error.to_string())?;
           Ok(Prepared {
             identity: Identity::EnvFile(path),
-            config: Config::Tun(config),
+            config,
           })
         });
         self.entries.insert(
@@ -709,7 +444,7 @@ where
       ));
       return;
     }
-    let metadata = prepared.config.metadata();
+    let metadata = prepared.config.metadata.clone();
     let provider = prepared.config.provider();
     let cancellation = Some(prepared.config.cancellation());
     self.entries.insert(
@@ -885,7 +620,7 @@ where
           entry.env_paths.insert(path.clone());
         }
         entry.identity = Some(prepared.identity);
-        entry.metadata = prepared.config.metadata();
+        entry.metadata = prepared.config.metadata.clone();
         entry.provider = prepared.config.provider();
         entry.cancellation = Some(prepared.config.cancellation());
         entry.phase = Phase::Starting(Box::pin((self.start)(prepared.config)));
@@ -944,21 +679,49 @@ where
 }
 
 fn prepare_connection(connection: VpnConnection) -> Result<Prepared, String> {
-  let config = match &connection.settings {
-    VpnSettings::Openconnect { .. } => {
-      openconnect::Config::from_connection(&connection).map(Config::Tun)
+  connection.validate()?;
+  // Editing credentials or the display name does not invalidate a live
+  // connection. Changes affecting the route require a stop before reuse.
+  let (metadata, routing) = match &connection.settings {
+    VpnSettings::Openconnect {
+      url,
+      username,
+      auth_method,
+      target_ip,
+      ..
+    } => {
+      let metadata = Metadata::new(url, username).map_err(|error| error.to_string())?;
+      let gateway = if url.starts_with("https://") {
+        url.clone()
+      } else {
+        format!("https://{url}")
+      };
+      (
+        metadata,
+        serde_json::json!(["openconnect", gateway, username, auth_method, target_ip]),
+      )
     }
-    VpnSettings::Openvpn { .. } => openvpn::prepare(&connection).map(Config::Tun),
-    VpnSettings::Tailscale { .. } => {
-      tailscale::Config::from_connection(&connection).map(Config::Tailscale)
+    VpnSettings::Openvpn { config, .. } => {
+      let public = ctl_ipc::openvpn_profile::public_settings(config)?;
+      (Metadata::default(), serde_json::json!(["openvpn", public]))
     }
-  }
-  .map_err(|error| error.to_string())?;
-  let runtime = crate::vpn_container::RuntimeMetadata::for_connection(&connection)
-    .map_err(|error| error.to_string())?;
+    VpnSettings::Tailscale {
+      hostname,
+      accept_routes,
+    } => (
+      Metadata::default(),
+      serde_json::json!(["tailscale", hostname, accept_routes]),
+    ),
+  };
   let identity = Identity::Connection {
-    connection_id: connection.connection_id,
-    fingerprint: runtime.settings_key,
+    connection_id: connection.connection_id.clone(),
+    fingerprint: hex::encode(Sha256::digest(routing.to_string())),
+  };
+  let config = Config {
+    settings: connection.settings,
+    connection_id: Some(connection.connection_id),
+    metadata,
+    cancellation: None,
   };
   Ok(Prepared { identity, config })
 }
@@ -1007,7 +770,6 @@ where
   let (shutdown, mut shutdown_receiver) = oneshot::channel();
   let task = tokio::spawn(async move {
     let mut registry = Registry::new(start);
-    let mut pending = Weak::<PendingDiscovery>::new();
     loop {
       tokio::select! {
         biased;
@@ -1017,12 +779,7 @@ where
           Some(Request::Start { source, reply }) => registry.start(source, reply),
           Some(Request::Stop { vpn_id, allow_openvpn, reply }) => registry.stop(vpn_id, allow_openvpn, reply),
           Some(Request::List(reply)) => {
-            // Overlapping reads share a scan. Never reuse a completed scan or
-            // one begun before a lease changed, even for back-to-back requests.
-            let discovery = pending.upgrade().filter(|scan| !scan.initialized()).unwrap_or_default();
-            pending = Arc::downgrade(&discovery);
-            let _ = reply.send(Ok((registry.snapshot(), discovery)));
-            continue;
+            let _ = reply.send(Ok(registry.snapshot()));
           }
           Some(Request::TailscaleSources(reply)) => {
             let sources = registry.entries.values().filter_map(|entry| match &entry.phase {
@@ -1030,7 +787,6 @@ where
               _ => None,
             }).collect();
             let _ = reply.send(Ok(sources));
-            continue;
           }
           Some(Request::ForgetTailscaleIdentity { connection_id, reply }) => {
             registry.forget_identity(connection_id, reply, &forget);
@@ -1038,17 +794,11 @@ where
           None => break,
         }
       }
-      pending = Weak::new();
     }
     registry.shutdown().await;
   });
   (
-    VpnService {
-      requests,
-      discover_containers: false,
-      #[cfg(test)]
-      fixture_engine: None,
-    },
+    VpnService { requests },
     VpnOwner {
       shutdown: Some(shutdown),
       task: Some(task),

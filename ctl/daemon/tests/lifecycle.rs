@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
+#[path = "lifecycle/managed_vpn.rs"]
+mod managed_vpn;
+
 struct IsolatedOwner(PathBuf);
 
 impl IsolatedOwner {
@@ -79,11 +82,6 @@ async fn restart_replaces_only_an_isolated_owner_and_verifies_the_new_build() {
   std::fs::create_dir(&directory).unwrap();
   std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
   let owner = IsolatedOwner(directory);
-  // Lifecycle inspection scans VPN inventory. Both the initial owner and its
-  // replacement must use the fixture engine, never the host's Docker/Podman.
-  let engine = owner.0.join("docker");
-  std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" = ps ]\n").unwrap();
-  std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700)).unwrap();
   std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ctld"), owner.0.join("daemon-bin")).unwrap();
   let executable = owner.0.join("ctld");
   std::fs::write(
@@ -130,10 +128,10 @@ async fn restart_replaces_only_an_isolated_owner_and_verifies_the_new_build() {
 }
 
 #[tokio::test]
-async fn vpn_status_observes_shared_inventory_once_per_request() {
+async fn vpn_status_is_passive_without_workers_or_a_container_engine() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   let directory =
-    PathBuf::from("/tmp").join(format!("cl-vpn-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+    std::env::temp_dir().join(format!("cl-vpn-{}", &uuid::Uuid::new_v4().to_string()[..8]));
   std::fs::create_dir(&directory).unwrap();
   std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
   let owner = IsolatedOwner(directory);
@@ -170,28 +168,13 @@ async fn vpn_status_observes_shared_inventory_once_per_request() {
   })
   .await
   .unwrap();
-  // The readiness query observes lifecycle metadata independently of VPN status.
-  let prior = std::fs::read_to_string(owner.0.join("docker.calls"))
-    .unwrap_or_default()
-    .lines()
-    .count();
   let snapshot = ctl_ipc::vpn::Client::new(owner.socket())
     .list()
     .await
     .unwrap();
   assert_eq!(snapshot.connections, Vec::<ctl_ipc::VpnStatus>::new());
   assert_eq!(snapshot.discovery_warnings, Vec::<String>::new());
-  let calls = std::fs::read_to_string(owner.0.join("docker.calls")).unwrap();
-  let calls: Vec<_> = calls.lines().skip(prior).collect();
-  assert_eq!(calls.len(), 1, "shared inventory is scanned once");
-  assert_eq!(
-    calls
-      .iter()
-      .filter(|call| call.contains("--filter label=io.ctl.vpn.protocol "))
-      .count(),
-    1,
-  );
-  assert!(!calls[0].contains("label=io.ctl.service"));
+  assert!(!owner.0.join("docker.calls").exists());
   stop_owner(&owner.socket()).await;
   assert!(
     timeout(Duration::from_secs(5), child.wait())

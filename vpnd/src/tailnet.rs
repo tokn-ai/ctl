@@ -22,6 +22,9 @@ pub struct Profile {
   // Pass the canonical URL we validated to Go, including numeric loopback hosts.
   control_url: Option<Url>,
   state_file: Option<PathBuf>,
+  // Only the private ctl launch path can supply a data key.
+  #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+  state_key: Option<Zeroizing<String>>,
   // Older preview profiles opted into the former Rust Tailscale client.
   #[serde(default, rename = "experimental", skip_serializing)]
   _experimental: bool,
@@ -47,6 +50,23 @@ fn valid_exit_node(value: &str) -> bool {
 }
 
 impl Profile {
+  pub(super) fn managed(
+    hostname: Option<String>,
+    accept_routes: bool,
+    identity: ctl_ipc::vpnd::Identity,
+  ) -> Self {
+    Self {
+      hostname,
+      accept_routes,
+      exit_node: None,
+      auth_key: None,
+      control_url: None,
+      state_file: Some(identity.state_file),
+      state_key: Some(identity.state_key),
+      _experimental: false,
+    }
+  }
+
   pub fn validate(&self) -> Result<()> {
     if let Some(host) = &self.hostname {
       ensure!(valid_label(host), "invalid Tailscale hostname");
@@ -80,12 +100,13 @@ impl Profile {
       );
     }
     if let Some(path) = &self.state_file {
-      validate_state(path)?;
+      validate_state(path, self.state_key.is_some())?;
     }
     Ok(())
   }
 
   pub async fn run(self, ready: Ready) -> Result<()> {
+    let managed = self.state_key.is_some();
     let config = Zeroizing::new(serde_json::to_vec(&self)?);
     let mut session = Session::start(&config)
       .await
@@ -94,7 +115,22 @@ impl Profile {
     drop(self);
     let network = loop {
       match session.event().await.context("joining Tailscale")? {
+        Event::Approval => {
+          if managed {
+            crate::managed::send(&ctl_ipc::vpnd::Event::Approval)?;
+          } else {
+            eprintln!("Approve this Tailscale device in the admin console");
+          }
+        }
         Event::Login(url) => {
+          if managed {
+            ensure!(
+              ctl_ipc::vpn::is_tailscale_auth_url(&url),
+              "invalid Tailscale sign-in URL"
+            );
+            crate::managed::send(&ctl_ipc::vpnd::Event::Login { url })?;
+            continue;
+          }
           if !std::io::stderr().is_terminal() {
             bail!("Tailscale sign-in required. Use an interactive terminal or supply an auth key");
           }
@@ -121,7 +157,7 @@ impl Profile {
   }
 }
 
-fn validate_state(path: &Path) -> Result<()> {
+fn validate_state(path: &Path, encrypted: bool) -> Result<()> {
   ensure!(
     path.is_absolute() && path.file_name().is_some(),
     "use an absolute Tailscale state file path"
@@ -144,7 +180,7 @@ fn validate_state(path: &Path) -> Result<()> {
     );
   }
   // Never give tsnet a Rust preview key file or unrelated JSON to rewrite.
-  if meta.len() != 0 {
+  if !encrypted && meta.len() != 0 {
     let bytes = Zeroizing::new(std::fs::read(path).context("reading private Tailscale state")?);
     // FileStore persists a JSON map of base64 strings. Borrow the contents
     // so key material never outlives the zeroizing buffer.
@@ -199,20 +235,20 @@ mod tests {
       .tempdir_in(target)
       .unwrap();
     let path = temp.path().join("identity.json");
-    validate_state(&path).unwrap();
+    validate_state(&path, false).unwrap();
     assert!(!path.exists());
     let old = br#"{"key_state":{"node_key":"private"}}"#;
     fs::write(&path, old).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(validate_state(&path).is_err());
+    assert!(validate_state(&path, false).is_err());
     assert_eq!(fs::read(&path).unwrap(), old);
     fs::write(&path, b"{}").unwrap();
-    validate_state(&path).unwrap();
+    validate_state(&path, false).unwrap();
     let link = temp.path().join("link");
     symlink(&path, &link).unwrap();
-    assert!(validate_state(&link).is_err());
+    assert!(validate_state(&link, false).is_err());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    assert!(validate_state(&path).is_err());
+    assert!(validate_state(&path, false).is_err());
     assert_eq!(
       fs::metadata(path).unwrap().permissions().mode() & 0o777,
       0o400

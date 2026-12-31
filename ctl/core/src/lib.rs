@@ -26,6 +26,8 @@ pub mod private_fs;
 #[cfg(feature = "background-process")]
 pub mod process;
 pub mod protocol;
+#[cfg(feature = "vpn-vault")]
+pub mod vpn_vault;
 pub mod windows_shell;
 
 #[cfg(any(test, feature = "test-fixtures"))]

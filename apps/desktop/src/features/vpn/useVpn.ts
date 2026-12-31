@@ -195,7 +195,7 @@ export function useVpn(enabled: boolean, panel_visible = true): VpnController {
           if (vpnUnavailable(status)) uncertain_ids_ref.current.add(vpn_id);
         }
         if (warnings.length > 0) {
-          // An unavailable container engine cannot prove a previously seen VPN disappeared.
+          // An incomplete snapshot cannot confirm a previously seen VPN has stopped.
           for (const [vpn_id, previous] of statuses_ref.current) {
             if (!next.has(vpn_id)) {
               next.set(vpn_id, previous);
@@ -259,8 +259,8 @@ export function useVpn(enabled: boolean, panel_visible = true): VpnController {
           });
         }
         for (const [vpn_id, observed] of next) {
-          // Releasing our heartbeat leaves a container visible until its last
-          // owner expires. Its eventual removal is not a connection failure.
+          // Older brokers can report a shared VPN after we release it.
+          // Its eventual removal is expected.
           if (observed.locally_connected === false) {
             observed_active.current.delete(vpn_id);
             continue;

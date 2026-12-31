@@ -11,7 +11,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
   fn new() -> Self {
-    Self(std::env::temp_dir().join(format!("ctmux-vpns-{}", uuid::Uuid::new_v4())))
+    let root = std::env::temp_dir().join(format!("ctmux-vpns-{}", uuid::Uuid::new_v4()));
+    ctl_core::private_fs::create_directory(&root).unwrap();
+    ctl_core::vpn_vault::fixture_key(&root.join("vpns.json")).unwrap();
+    Self(root)
   }
 
   fn repository(&self) -> Repository {
@@ -32,6 +35,14 @@ impl Fixture {
     };
     ctl_client::hosts::vpn_profiles::create(&self.0.join("vpns.json"), &connection).unwrap();
     self.repository().load().unwrap()
+  }
+
+  fn document(&self) -> serde_json::Value {
+    let encoded: serde_json::Value = serde_json::from_slice(&self.bytes()).unwrap();
+    assert_eq!(encoded["schema_version"], 3);
+    assert!(encoded.get("connections").is_none());
+    let document = ctl_client::hosts::vpn_profiles::load(&self.0.join("vpns.json")).unwrap();
+    serde_json::to_value(document).unwrap()
   }
 
   fn bytes(&self) -> Vec<u8> {
@@ -196,6 +207,8 @@ fn custom_profiles_share_cli_storage_and_protect_hosts_in_the_workspace() {
 
   let fixture = Fixture::new();
   let path = fixture.0.join("private").join("custom.json");
+  ctl_core::private_fs::create_directory(path.parent().unwrap()).unwrap();
+  ctl_core::vpn_vault::fixture_key(&path).unwrap();
   let hosts = fixture.0.join("hosts.json");
   let repository = Repository::new(path.clone(), hosts.clone());
   let saved = repository.create(new_request(Some("test-secret"))).unwrap();
@@ -267,10 +280,15 @@ fn round_trip_returns_summaries_and_an_opaque_revision() {
   let response = serde_json::to_value(&saved).unwrap();
   assert!(response["connections"][0].get("password").is_none());
   assert!(!serde_json::to_string(&saved).unwrap().contains(password));
-  let stored: serde_json::Value = serde_json::from_slice(&fixture.bytes()).unwrap();
+  let stored = fixture.document();
   assert_eq!(stored["schema_version"], 2);
   assert_eq!(stored["connections"][0]["provider"], "openconnect");
   assert_eq!(stored["connections"][0]["password"], password);
+  assert!(
+    !String::from_utf8(fixture.bytes())
+      .unwrap()
+      .contains(password)
+  );
   assert!(stored.get("revision").is_none());
   for field in ["endpoint", "running", "state", "container_name"] {
     assert!(stored["connections"][0].get(field).is_none());
@@ -329,6 +347,8 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
     panic!("expected OpenVPN profile");
   };
   assert_eq!(&*config, CONFIG);
+  let stored = String::from_utf8(fixture.bytes()).unwrap();
+  assert!(!stored.contains("password-fixture") && !stored.contains("remote "));
   assert_eq!(username.as_deref(), Some("account-fixture"));
   assert_eq!(
     password.as_ref().map(|secret| secret.as_str()),
@@ -614,8 +634,8 @@ fn unsupported_versions_duplicate_ids_and_oversized_fields_are_preserved() {
   request.connection.name = "x".repeat(257);
   assert!(repository.save(request).is_err());
   assert_eq!(fixture.bytes(), original);
-  let mut document: serde_json::Value = serde_json::from_slice(&original).unwrap();
-  document["schema_version"] = json!(3);
+  let mut document = fixture.document();
+  document["schema_version"] = json!(4);
   fs::write(
     fixture.0.join("vpns.json"),
     serde_json::to_vec(&document).unwrap(),
@@ -654,7 +674,7 @@ fn storage_files_are_private_and_insecure_loads_are_rejected() {
     fs::metadata(&fixture.0).unwrap().permissions().mode() & 0o777,
     0o700
   );
-  for name in ["vpns.json", "vpns.lock"] {
+  for name in ["vpns.json", "vpns.lock", "vpns.json.key"] {
     assert_eq!(
       fs::metadata(fixture.0.join(name))
         .unwrap()
@@ -908,7 +928,7 @@ async fn an_unused_or_unsupported_vpn_route_never_acquires_a_local_lease() {
 }
 
 #[test]
-fn legacy_profiles_migrate_only_when_saved_and_keep_their_password() {
+fn legacy_profiles_are_protected_on_load_and_keep_their_password() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
   repository.load().unwrap();
@@ -929,15 +949,17 @@ fn legacy_profiles_migrate_only_when_saved_and_keep_their_password() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
   }
   let loaded = repository.load().unwrap();
-  assert_eq!(fixture.bytes(), legacy);
+  let migrated = fixture.bytes();
+  assert!(!String::from_utf8_lossy(&migrated).contains("legacy-test-secret"));
   let connection = repository.connection("connection-one").unwrap();
   assert_eq!(connection.provider(), VpnProvider::Openconnect);
   assert_eq!(password(&connection), "legacy-test-secret");
-  assert_eq!(fixture.bytes(), legacy);
+  assert_eq!(fixture.bytes(), migrated);
   repository
     .save(save_request(loaded.revision, None))
     .unwrap();
-  let saved: serde_json::Value = serde_json::from_slice(&fixture.bytes()).unwrap();
+  let saved = fixture.document();
+  assert_ne!(migrated, fixture.bytes());
   assert_eq!(saved["schema_version"], 2);
   assert_eq!(saved["connections"][0]["provider"], "openconnect");
   assert_eq!(saved["connections"][0]["password"], "legacy-test-secret");
@@ -951,7 +973,7 @@ fn tailscale_profiles_store_settings_without_openconnect_credentials() {
     .save_enrollment(None, enrolled_tailnet())
     .unwrap();
   let summary = serde_json::to_value(&saved.connections[0]).unwrap();
-  let stored: serde_json::Value = serde_json::from_slice(&fixture.bytes()).unwrap();
+  let stored = fixture.document();
   for value in [&summary, &stored["connections"][0]] {
     assert_eq!(value["provider"], "tailscale");
     assert_eq!(value["hostname"], "ctmux-test");

@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { addAgentPayloadBytes, agentCargoPackages, agentComponents, readAgentFile, validateBundleProtocols, type AgentComponentMap } from "../shared/agent-bundle.mts";
 import { parseComponent, type ComponentInfo } from "../shared/protocol-contract.mts";
-import { isLinuxBundleTarget, readElfComponent, type LinuxBundleTarget } from "../shared/elf-component.mts";
+import { isLinuxBundleTarget, readElfComponent, requireLinuxExecutable, type LinuxBundleTarget } from "../shared/elf-component.mts";
 import { packageUpdater } from "../ci/package-updater.mts";
 import { type UpdaterManifest } from "../shared/updater-bundle.mts";
 
@@ -281,7 +281,16 @@ async function compileWithZig(root: string, target: LinuxBundleTarget, signal: A
   return join(native_target, target, "release");
 }
 
-async function compileInContainer(root: string, temporary: string, target: LinuxBundleTarget, signal: AbortSignal): Promise<string> {
+// Host builds inherit CTL_BUNDLE_VPND. Map only that file into the optional
+// compiler container, where the original absolute path may not exist.
+export async function linuxWorkerMount(path: string | undefined, target: LinuxBundleTarget): Promise<string[]> {
+  if (path === undefined) return [];
+  if (!isAbsolute(path)) throw new Error("CTL_BUNDLE_VPND must be an absolute path to a Linux vpnd");
+  requireLinuxExecutable(await readAgentFile(path, 128 * 1024 * 1024), target);
+  return ["--volume", `${path}:/vpnd:ro`, "--env", "CTL_BUNDLE_VPND=/vpnd"];
+}
+
+async function compileInContainer(root: string, temporary: string, target: LinuxBundleTarget, signal: AbortSignal, workerMount: string[]): Promise<string> {
   console.error("ctl: Preparing the container compiler (host compilation requires Zig, cargo-zigbuild, rustup, Make, and Perl)…");
   const engine = await selectEngine();
   const arch = target.startsWith("x86_64") ? "amd64" : "arm64";
@@ -332,6 +341,7 @@ async function compileInContainer(root: string, temporary: string, target: Linux
       "--volume", `${root}:/workspace:ro`, "--volume", `${common}:/git:ro`,
       "--volume", `${temporary}:/result:rw`, "--volume", `ctl-bundle-target-${cache}-${arch}:/build`,
       "--volume", "ctl-bundle-registry:/usr/local/cargo/registry", "--volume", "ctl-bundle-git:/usr/local/cargo/git",
+      ...workerMount,
       "--env", "CARGO_TARGET_DIR=/build", "--env", "CARGO_INCREMENTAL=1", "--env", "GIT_WORK_TREE=/workspace",
       "--env", `GIT_DIR=/git${gitRelative ? `/${gitRelative.split("\\").join("/")}` : ""}`,
       "--env", "GIT_CONFIG_COUNT=1", "--env", "GIT_CONFIG_KEY_0=safe.directory", "--env", "GIT_CONFIG_VALUE_0=/workspace",
@@ -374,12 +384,13 @@ export async function buildAgentBundle(repository: string, target: LinuxBundleTa
     console.error(`ctl: Preparing the ${target} build toolchain…`);
     unlock = await acquireLock(join(default_root, `.${target}.lock`), cancellation.signal);
     staging = await mkdtemp(join(outputRoot, ".linux-build-"));
+    const workerMount = await linuxWorkerMount(process.env.CTL_BUNDLE_VPND, target);
     let binaries: string;
     if (await hasCrossCompiler(root)) {
       binaries = await compileWithZig(root, target, cancellation.signal);
     } else {
       container_stage = await mkdtemp(join(default_root, ".linux-container-"));
-      binaries = await compileInContainer(root, container_stage, target, cancellation.signal);
+      binaries = await compileInContainer(root, container_stage, target, cancellation.signal, workerMount);
     }
     cancellation.signal.throwIfAborted();
     console.error(`ctl: Packaging and verifying the ${target} executables…`);

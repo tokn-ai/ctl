@@ -486,7 +486,7 @@ impl VpnStatusResult {
     // permits a cold start while the inventory is still unknown.
     let remote_daemon_stopped = snapshot.connections.is_empty()
       && snapshot.supports_multiple
-      && snapshot.discovery_warnings == [ctl_ipc::vpn::DAEMON_NOT_RUNNING_WARNING];
+      && matches!(snapshot.discovery_warnings.as_slice(), [warning] if ctl_ipc::vpn::daemon_not_running_warning(warning));
     Self {
       snapshot,
       remote_info: Some(identity),

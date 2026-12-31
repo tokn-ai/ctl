@@ -44,6 +44,34 @@ fn rejected(input: &Value) {
 }
 
 #[test]
+fn managed_rejects_invalid_launch_frames_without_echoing_credentials() {
+  let mut oversized = b"private-marker".to_vec();
+  oversized.resize(ctl_ipc::vpnd::MAX_LAUNCH_BYTES + 1, b' ');
+  for bytes in [
+    b"private-marker\n".to_vec(),
+    br#"{"settings":{"provider":"tailscale","hostname":"private-marker"}}"#.to_vec(),
+    b"{\"settings\":{\"provider\":\"tailscale\",\"hostname\":\"private-marker\"},\"identity\":null}\n".to_vec(),
+    oversized,
+  ] {
+    let mut child = ctl_core::process::background_std_command(env!("CARGO_BIN_EXE_vpnd"))
+      .arg("--managed")
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .unwrap();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+      serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+      json!({"event":"failed","reason":"invalid_profile"})
+    );
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("private-marker"));
+  }
+}
+
+#[test]
 fn requires_loopback_even_in_validation_mode() {
   for address in ["0.0.0.0:1080", "[::]:1080", "192.0.2.2:1080"] {
     let output = ctl_core::process::background_std_command(env!("CARGO_BIN_EXE_vpnd"))
@@ -144,6 +172,9 @@ fn checks_tsnet_profiles_offline_and_accepts_the_old_opt_in_field() {
   profile["state_file"] = "relative.json".into();
   rejected(&profile);
   profile["state_file"] = Value::Null;
+  profile["state_key"] = "private-marker".into();
+  rejected(&profile);
+  profile.as_object_mut().unwrap().remove("state_key");
   profile["hostname"] = "-bad-name".into();
   rejected(&profile);
 }

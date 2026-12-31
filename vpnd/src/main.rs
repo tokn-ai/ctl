@@ -1,6 +1,7 @@
 //! One userspace VPN per process. Only the provider can reach the host network.
 
 mod dns;
+mod managed;
 mod network;
 #[cfg(all(unix, feature = "openconnect"))]
 mod openconnect;
@@ -12,6 +13,7 @@ mod socks;
 mod tailnet;
 mod wireguard;
 
+use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,9 +29,40 @@ use profile::Profile;
 
 type Ready = oneshot::Sender<Network>;
 
+// Native libraries (in particular OpenConnect's Array backend) can print
+// directly to fd 1, even with all progress callbacks disabled. Reserve a
+// separate descriptor for the endpoint or the managed event stream.
+#[cfg(unix)]
+static OUTPUT: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn reserve_output() -> io::Result<()> {
+  let output = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdout(), 3)?;
+  let null = std::fs::OpenOptions::new().write(true).open("/dev/null")?;
+  rustix::stdio::dup2_stdout(null)?;
+  OUTPUT
+    .set(output.into())
+    .map_err(|_| io::Error::other("stdout already reserved"))
+}
+
+fn publish(bytes: &[u8]) -> io::Result<()> {
+  #[cfg(unix)]
+  let mut output = OUTPUT
+    .get()
+    .ok_or_else(|| io::Error::other("missing output pipe"))?;
+  #[cfg(windows)]
+  let mut output = io::stdout().lock();
+  output.write_all(bytes)?;
+  output.flush()
+}
+
 #[derive(Parser)]
 #[command(version, about, after_help = providers())]
 struct Args {
+  /// A private lifetime-bound pipe owned by ctld.
+  #[arg(long, hide = true, conflicts_with_all = ["config", "check", "listen"])]
+  managed: bool,
+
   /// Read one JSON profile from this file or from stdin (-).
   #[arg(long, default_value = "-")]
   config: PathBuf,
@@ -59,6 +92,11 @@ fn providers() -> String {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
   let args = Args::parse();
+  #[cfg(unix)]
+  reserve_output()?;
+  if args.managed {
+    return managed::run().await;
+  }
   ensure!(
     args.listen.ip().is_loopback(),
     "SOCKS5 requires a loopback address"
@@ -86,7 +124,7 @@ async fn serve(listener: TcpListener, started: oneshot::Receiver<Network>) -> Re
     .await
     .context("VPN startup timed out")?
     .context("VPN stopped during startup")?;
-  println!("socks5h://{}", listener.local_addr()?);
+  publish(format!("socks5h://{}\n", listener.local_addr()?).as_bytes())?;
   socks::serve(listener, network).await
 }
 

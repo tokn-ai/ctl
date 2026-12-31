@@ -3,7 +3,7 @@
 Per-user SSH connection and credential broker for ctl.
 
 Installs `ctld`, the companion daemon used by `ctl` and the ctmux desktop app.
-It owns shared SSH connections, port forwards, and VPN container lifecycles.
+It owns shared SSH connections, port forwards, and per-profile VPN workers.
 Port forwards select TCP, UDP, or Any (both). TCP uses OpenSSH forwarding;
 UDP uses ctld-owned loopback sockets and one negotiated remote `ctl-agent`
 datagram channel per rule, multiplexing independent peer sockets. Existing
@@ -21,10 +21,14 @@ timestamp survives reconnects of the same rule and is returned on disable.
 It measures local use even if the destination refuses the connection. Status
 checks never send traffic to a forwarded destination.
 
-Windows runs a per-user owner on a restricted local named pipe. Component
-inspection, cooperative restart/stop, local identity inventory, and container-backed
-VPN management remain available; a missing Docker or Podman installation is
-reported in VPN discovery diagnostics without preventing startup. Native
+For [managed VPNs](https://github.com/tokn-ai/ctl/blob/main/docs/vpn.md),
+`ctld` starts one `vpnd` per active profile. Bundles embed the matching
+worker. When building from source install a matching `vpnd` alongside `ctld`
+or set `CTL_VPND_BIN` to the trusted executable's absolute path.
+
+Windows runs a per-user owner on a restricted local named pipe. OpenVPN and
+Tailscale run natively. OpenConnect uses the Linux worker through the default
+WSL distribution. Status and lifecycle operations never start a worker. Native
 Windows local forwarding uses ctld-owned TCP listeners, a native `ssh -N -T`
 health connection per forward, and a separate `ssh -W` process for every accepted
 TCP connection. Authentication is noninteractive and requires credentials already

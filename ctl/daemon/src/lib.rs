@@ -17,6 +17,7 @@ mod identity_connection;
 
 #[cfg(any(target_os = "macos", test))]
 mod approval_context;
+mod child_process;
 #[cfg(target_os = "macos")]
 mod keychain;
 mod lifecycle;
@@ -27,21 +28,18 @@ mod master_ownership;
 #[cfg(any(windows, test))]
 mod native_forwarding;
 mod openconnect;
-mod openvpn;
 mod port_forwarding;
 pub mod proxy_route;
 #[cfg(any(target_os = "macos", test))]
 mod reconnect_approval;
 mod shared_forwarding;
 mod ssh_config_master;
-mod ssh_process;
 mod ssh_startup;
 mod tailscale;
 mod target_lifecycle;
 mod udp_forwarding;
-mod vpn_container;
-mod vpn_engine;
 mod vpn_service;
+mod vpnd;
 #[cfg(target_os = "macos")]
 mod wake_authorization;
 mod wake_recovery;
@@ -3037,8 +3035,7 @@ mod tests {
   #[cfg(unix)]
   #[tokio::test]
   async fn openvpn_provider_starts_and_inventory_use_only_the_new_contract() {
-    let (mut service, mut owner) = vpn_service::spawn();
-    service.disable_discovery_for_test();
+    let (service, mut owner) = vpn_service::spawn();
     let state = Arc::new(State {
       vpn_service: Some(service),
       ..State::default()

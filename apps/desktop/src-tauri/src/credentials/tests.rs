@@ -326,7 +326,7 @@ fn vpn_rows_never_include_url_credentials_paths_queries_or_password_values() {
 fn tailscale_metadata_does_not_claim_an_existing_login_or_offer_keychain_delete() {
   let row = vpn_record(vpn(CredentialSettings::Tailscale { hostname: None })).unwrap();
   assert_eq!(row.kind, CredentialKind::TailscaleSignIn);
-  assert_eq!(row.storage, CredentialStorage::ContainerVolume);
+  assert_eq!(row.storage, CredentialStorage::VpnHost);
   assert_eq!(row.action, CredentialAction::ManageVpn);
   assert!(row.detail.unwrap().contains("Sign-in state is unverified"));
   assert_eq!(row.created_at_ms, None);

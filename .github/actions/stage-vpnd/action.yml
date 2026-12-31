@@ -1,0 +1,37 @@
+name: Stage the matched VPN worker
+description: Supply the native worker and the optional WSL OpenConnect worker to ctld
+inputs:
+  target:
+    description: Rust target triple of the consuming daemon
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: select
+      shell: bash
+      env:
+        TRIPLE: ${{ inputs.target }}
+      run: |
+        case "$TRIPLE" in
+          *-pc-windows-msvc)
+            # The x64 worker also runs under emulation on Windows 11 Arm.
+            echo "native=x86_64-pc-windows-msvc" >> "$GITHUB_OUTPUT"
+            echo "linux=${TRIPLE%%-*}-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+            echo "CTL_BUNDLE_VPND=${{ github.workspace }}/target/workers/vpnd.exe" >> "$GITHUB_ENV"
+            echo "CTL_BUNDLE_VPND_WSL=${{ github.workspace }}/target/workers/vpnd-wsl" >> "$GITHUB_ENV"
+            ;;
+          *-apple-darwin|*-unknown-linux-gnu|*-unknown-linux-musl)
+            echo "native=${TRIPLE/-musl/-gnu}" >> "$GITHUB_OUTPUT"
+            echo "CTL_BUNDLE_VPND=${{ github.workspace }}/target/workers/vpnd" >> "$GITHUB_ENV"
+            ;;
+          *) echo "Unsupported VPN target $TRIPLE" >&2; exit 1 ;;
+        esac
+    - uses: actions/download-artifact@v5
+      with:
+        name: vpnd-${{ steps.select.outputs.native }}
+        path: target/workers
+    - if: runner.os == 'Windows'
+      uses: actions/download-artifact@v5
+      with:
+        name: vpnd-wsl-${{ steps.select.outputs.linux }}
+        path: target/workers

@@ -1,23 +1,23 @@
 ---
 name: ctl-vpn
-description: Create or remove saved VPN profiles, list their runtime state, and start or stop ctl-managed OpenConnect, OpenVPN or Tailscale connections locally or over SSH, including pending Tailscale sign-in and shared ownership.
+description: Create or remove saved VPN profiles, list their runtime state, and start or stop ctl-managed OpenConnect, OpenVPN or Tailscale connections locally or over SSH, including pending Tailscale sign-in and per-host worker lifetimes.
 ---
 
 # ctl vpn
 
-Use `ctl vpn` on a Unix client. Add `--host GATEWAY` to list, start, or stop VPNs
+Use `ctl vpn` locally. Add `--host GATEWAY` to list, start, or stop VPNs
 on a saved SSH host, or place `--destination SSH_DESTINATION` before `vpn` for a
 temporary SSH address or config alias. The latter uses OpenSSH configuration,
 bypasses saved host lookup, and does not save a host definition. It conflicts
 with `--host` and `--method`. Saved profiles stay on the client.
 Remote start sends the selected settings, including secrets, over SSH after
-checking any saved remote identity. Docker or Podman and updated ctl-agent/ctld
-components must be available where the VPN executes. Local start launches ctld
+checking any saved remote identity. The selected VPN host needs updated ctl-agent
+and ctld components with the matching vpnd worker. Local start launches ctld
 if needed. Local list reads saved profiles and passively probes the selected
-daemon without acquiring or renewing heartbeat interest. Remote list authenticates
+daemon. Remote list authenticates
 SSH but does not start the remote VPN service or VPNs. Remote start may prepare
 the selected host's preceding VPN route; list and stop use its existing route.
-Remote VPNs remain running after SSH disconnects until explicitly stopped.
+Remote VPNs remain running after SSH disconnects while their broker is running.
 Create and remove are local profile operations and reject both target selectors.
 
 Use `--gateway JUMP_ID --gateway vpn:PROFILE_ID` when saving an ordered host route.
@@ -44,13 +44,13 @@ then saves a profile in `~/.tokn/ctl/vpns.json`, shared with the desktop VPN pag
   subnet routes. Browser sign-in happens on start.
 
 The questionnaire validates answers before saving and assigns a stable ID.
-Ctrl-C or Esc cancels without saving. Creation works offline without ctld or
-a container. Keep profiles private. They may include passwords and private
-keys. Never supply passwords in command arguments, diagnostics or scripts.
+Ctrl-C or Esc cancels without saving. Creation works offline. The OS credential store protects the encrypted
+catalog's key, with a private key file on headless Linux. Preserve the adjacent
+`.key` file. Never supply passwords in command arguments, diagnostics or scripts.
 `create --json` keeps prompts on stderr and returns only the saved profile's
 sanitized metadata on stdout; it still requires an interactive terminal.
 
-For provider setup or a missing or incompatible image, read
+For provider setup or a missing or incompatible worker, read
 [setup.md](references/setup.md) with
 `ctl skill ctl-vpn --file references/setup.md`.
 
@@ -61,8 +61,8 @@ ctl vpn list --json
 ctl vpn start NAME_OR_ID --json
 ```
 
-List includes profiles whose containers have been removed, runtime connections and
-compatible shared containers. An unmatched saved profile is disconnected only
+List includes saved profiles and connections reported by the selected owner.
+An unmatched saved profile is disconnected only
 when runtime inventory is complete; otherwise it is unavailable. Runtime-only
 connections remain visible. The table shows NAME, PROVIDER, STATE, SERVER/TAILNET,
 USERNAME, SOCKS5 ENDPOINT, and VPN ID. The USE column appears only when at least
@@ -71,24 +71,22 @@ passwords, OpenVPN contents or URL credentials, paths, queries, or fragments.
 
 Start selects an exact stable `connection_id` first, then a unique exact name.
 Use the ID from list if multiple profiles have the same name. Start reads the
-profile's credentials privately, reuses a compatible container, or recreates a
-missing container. Run it again to recover after container removal or daemon
-restart. It returns the affected connection object and does not add a profile to
+profile's credentials privately and reuses the running connection or starts
+its worker. Run it again to recover after a daemon restart. It returns the affected connection object and does not add a profile to
 the profile file. Read the current endpoint from that result or list because
 the port may change on recreation.
 
 Omitting the selector opens a saved-profile picker in an interactive terminal.
 Scripts must supply a selector. OpenConnect uses Array Networks authentication.
-OpenConnect and OpenVPN require their respective images on the VPN machine and
-wait for the VPN and proxy to become ready. Tailscale downloads its pinned official image on first use
-and retains the same device login when restarting the same profile. Its
+OpenConnect and OpenVPN wait for the VPN and proxy to become ready. On
+Windows only OpenConnect needs WSL. Tailscale uses an embedded node and
+retains the same device identity when restarting the same profile. Its
 authentication is separate from an installed Tailscale client on the host.
 
 A successful start may return `state: "starting"` and `auth_url` for sign-in.
 Use the current link privately and check list on the same owner after sign-in.
 Keep sign-in URLs and raw pending JSON out of shared logs. Device
-approval may also be required; read `message`. Pending authentication can remain
-indefinitely and can be stopped. Report a usable connection only after
+approval may also be required; read `message`. Stop can cancel a pending sign-in. If it expires, start again. Report a usable connection only after
 `state` is `connected`, `status_unavailable` is not true, and `endpoint` is
 present. If reauthentication becomes necessary, the endpoint is withdrawn.
 
@@ -120,12 +118,11 @@ coexist. Omitting the stop selector opens a picker of local connections in an
 interactive terminal when the daemon reports `supports_multiple: true`. A legacy
 daemon reports only one local connection; with an omitted selector, the CLI uses
 its untargeted stop directly instead of a picker. In scripts, an untargeted stop
-requires zero or one local connection; discovered
-shared containers do not make that choice ambiguous.
+requires zero or one local connection.
 
 An empty runtime `connections` array can coexist with saved profiles in `entries`.
 Do not interpret an empty `connections` array with `discovery_warnings` as proof
-that no VPN containers exist. A missing selected daemon leaves unmatched saved
+that no VPNs are active. A missing selected daemon leaves unmatched saved
 profiles unavailable without starting it. `status_unavailable: true` means retained
 metadata could not be verified. Older owners may omit fields or report
 `supports_multiple: false`; update that owner for multiple VPNs or targeted stop
@@ -137,32 +134,20 @@ and can change after recreation; do not assume port 1080 or reuse a cached port.
 For a remote VPN, this loopback endpoint belongs to the remote SSH host. An
 ordered ctl route reaches it through SSH; the port is not exposed locally.
 Keep `socks5h` when configuring applications so destination names resolve inside
-the container, including VPN DNS. Applications must explicitly use the proxy;
-ctl does not install host VPN routes. OpenConnect's proxy supports TCP and does
-not provide SOCKS5 UDP relay.
+the VPN. Applications must explicitly use the proxy. System routes stay unchanged.
 
-## Shared lifetime and release
+## Worker lifetime and disconnect
 
-ctld renews a separate heartbeat interest for each connection. The VPN can keep
-running after the start CLI exits. `locally_connected: true` means the selected
-daemon holds heartbeat interest, displayed as `owned`; `false` identifies a
-discovered container kept alive elsewhere, displayed as `shared`. USE appears
-only when a displayed VPN has `locally_connected: false`; the JSON fields are
-unchanged. List inspection never acquires or renews interest.
+The selected ctld owns the worker and the connection outlives the start
+command. Stop ends that worker, leaving ctld and unrelated VPNs running.
+A daemon restart closes its active tunnels. Different brokers have independent
+connections. Older owners can report shared containers with
+`locally_connected: false`. Stop on the owner that started the VPN.
 
-Stop releases only the selected daemon's interest and leaves ctld running. A
-shared container may remain connected while another daemon holds interest; its
-continued visibility is expected. After the last heartbeat expires, the
-container removes itself, which may take up to 15 seconds. Verify the local
-interest was released instead of forcing removal of a shared container.
-
-Use the same daemon socket selection for start, list, and stop:
-`CTLD_VPN_SOCKET_PATH` takes precedence over `CTLD_SOCKET_PATH`. Different ctld
-endpoints can share compatible containers for the same user and engine.
-Release every interested daemon before changing active routing settings.
-Tailscale stop retains its durable identity volume and login; creating a new
-profile creates a separate identity. Do not remove that volume for routine
-disconnects.
+Use the same daemon socket for start, list and stop. `CTLD_VPN_SOCKET_PATH`
+takes precedence over `CTLD_SOCKET_PATH`. Disconnect before changing active
+routing settings. Tailscale retains its encrypted identity and login on that
+host. Only one worker can use the same identity at a time.
 
 ## Remove a saved profile
 
@@ -184,11 +169,10 @@ If saved hosts cannot be checked, repair those settings before retrying.
 
 After confirmation, remove checks local runtime inventory. The selected daemon
 must support the provider and report complete inventory. Active, shared,
-stopping, or unverified instances block removal. Release all local heartbeat
-interests and wait for container exit. Start or update ctld if needed.
+stopping, or unverified instances block removal. Stop the selected connection and wait for it to close. Start or update ctld if needed.
 Remove never starts a daemon or stops a VPN automatically.
 
 Removal deletes only the saved profile. Its JSON result contains exactly
-`removed: true`, `connection_id`, `name`, and `provider`. Tailscale identity
-volumes are retained; removal does not revoke a device in the remote tailnet.
+`removed: true`, `connection_id`, `name`, and `provider`. Removal retains the
+Tailscale identity and leaves the device registered in the remote tailnet.
 Use stop for a routine disconnect when the saved profile should remain available.

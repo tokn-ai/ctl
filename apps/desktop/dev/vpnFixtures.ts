@@ -19,7 +19,7 @@ export function previewVpnMonitor(mode: string | null, snapshot: VpnSnapshot, no
       snapshot.connections = snapshot.connections.filter((runtime) => (deadlines.get(runtime) ?? Infinity) > time);
       const current = structuredClone(snapshot);
       if (mode === "offline" && profile_reads < 2) {
-        current.discovery_warnings = ["The container engine is unavailable. Start it and retry."];
+        current.discovery_warnings = ["VPN status is unavailable. Check the connection to ctld and refresh."];
         for (const status of current.connections) {
           status.status_unavailable = true;
           status.endpoint = null;

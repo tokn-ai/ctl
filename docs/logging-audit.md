@@ -164,11 +164,11 @@ their own site ID even when their typed event varies.
   Recorder failures use a minimal stderr fallback to avoid recursive logging.
 - CLI prompts, progress, command results, and final user-facing errors keep their
   terminal output. Agent stdout remains a protocol channel. Frontend console
-  errors, task-daemon stderr, and container output remain separate producers;
-  they are not automatically captured by this recorder.
+  errors, task-daemon stderr, and VPN worker diagnostics remain separate producers.
+  They are not automatically captured by this recorder.
 
-Invalid `CTL_LOG_LEVEL` and failed VPN container monitoring are now persisted
-warnings. Startup failures retain typed classifications (bind, runtime directory,
+Invalid `CTL_LOG_LEVEL` produces a persisted warning. VPN startup exposes
+only bounded, typed failures to the broker. Startup failures retain typed classifications (bind, runtime directory,
 already-running endpoint, and so on) and numeric OS errors where available;
 transport errors distinguish timeout, framing/I/O, journal, and worker failures.
 

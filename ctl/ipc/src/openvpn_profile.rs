@@ -1,5 +1,5 @@
-//! Validate and render self-contained `OpenVPN` client profiles. The container
-//! owns its TUN device, lifecycle hooks, diagnostics, and proxy configuration.
+//! Validate and render self-contained `OpenVPN` client profiles. The vpnd
+//! worker supplies the userspace tunnel and proxy configuration.
 
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
@@ -52,7 +52,7 @@ pub fn validate(
   render(config, username, password).map(|_| ())
 }
 
-/// Produce the exact configuration consumed by the managed `OpenVPN` container.
+/// Render the allowed settings and inline credentials for `OpenVPN` Core.
 ///
 /// # Errors
 /// Returns a sanitized diagnostic if the profile or credentials are unsupported.
@@ -89,7 +89,7 @@ pub fn render(
   Ok(profile.output)
 }
 
-/// Extract noncredential settings for matching previously launched containers.
+/// Extract the settings used to match an active connection.
 /// Inline data, which can contain private keys and passwords, stays private.
 ///
 /// # Errors

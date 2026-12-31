@@ -155,6 +155,20 @@ impl Network {
     }
   }
 
+  // Keep the optional OpenConnect connectivity check on the VPN. It has
+  // no effect on proxy readiness and never invokes the host SSH client.
+  pub async fn ssh_banner(&self, ip: std::net::Ipv4Addr) -> Result<()> {
+    use tokio::io::AsyncReadExt as _;
+    let mut banner = [0; 4];
+    match self.connect((ip, 22).into()).await? {
+      Tcp::Packets(mut socket) => socket.io.read_exact(&mut banner).await?,
+      #[cfg(feature = "tailscale")]
+      Tcp::Tailnet(_) => bail!("unexpected connectivity probe"),
+    };
+    ensure!(&banner == b"SSH-", "invalid SSH banner");
+    Ok(())
+  }
+
   pub async fn bind(&self, local: IpAddr) -> Result<Udp> {
     match self {
       Self::Packets(stack) => Ok(Udp::Packets(stack.bind(local).await?)),

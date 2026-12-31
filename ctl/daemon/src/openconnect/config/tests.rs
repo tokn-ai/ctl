@@ -2,12 +2,12 @@ use super::*;
 
 #[test]
 fn status_metadata_uses_literal_last_values_and_excludes_authentication_secrets() {
-  let metadata = parse_metadata(concat!(
+  let metadata = parse(concat!(
     "# comment\nVPN_URL=old.example.test\nVPN_USERNAME=old-user\n",
     "VPN_URL=https://url-user:url-password@vpn.example.test:444/token-path?token=query-secret#fragment-secret\n",
     "VPN_USERNAME=literal $user='name'\\suffix#=tail\n",
     "VPN_PASSWORD=password-secret\nVPN_AUTH_METHOD=method-secret\nTARGET_IP=target-secret"
-  )).unwrap();
+  )).unwrap().metadata;
   assert_eq!(
     metadata.vpn_url.as_deref(),
     Some("https://vpn.example.test:444")
@@ -29,9 +29,7 @@ fn malformed_configs_return_only_static_diagnostics() {
     "VPN_URL=http://private-value\nVPN_USERNAME=test\nVPN_PASSWORD=password",
     "VPN_URL=private-value\nVPN_USERNAME=test\u{1b}private-value\nVPN_PASSWORD=password",
   ] {
-    let error = parse_metadata(content)
-      .err()
-      .expect("invalid config must fail");
+    let error = parse(content).err().expect("invalid config must fail");
     assert!(!error.to_string().contains("private-value"));
   }
 }
@@ -111,7 +109,10 @@ mod files {
     let (canonical, snapshot) = read_file(alias).await.unwrap();
     fs::write(&path, "VPN_URL=changed.example.test").unwrap();
     assert_eq!(canonical, path.canonicalize().unwrap());
-    assert_eq!(snapshot.content.as_bytes(), CONTENT);
+    let VpnSettings::Openconnect { password, .. } = snapshot.settings else {
+      unreachable!()
+    };
+    assert_eq!(password.as_str(), "test-password");
     assert_eq!(snapshot.metadata.username.as_deref(), Some("test-user"));
     assert_eq!(
       snapshot.metadata.vpn_url.as_deref(),

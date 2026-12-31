@@ -73,8 +73,8 @@ ctl host disconnect office
 ```
 
 Connect authenticates the preferred or selected method and prepares its VPNs in
-route order. Remote VPN startup requires updated remote components and a container
-engine on each execution host. It opens no shell and installs no remote component.
+route order. Remote VPN startup requires updated remote components with
+a matching `vpnd` worker on each execution host. It opens no shell and installs no remote component.
 Disconnect pauses only the selected method, or all the host's saved methods when
 omitted. Active channels may close; it does not terminate remote sessions or stop
 the VPN itself. Connect/disconnect require a Unix client; catalog editing is also

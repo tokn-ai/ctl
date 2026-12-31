@@ -1,13 +1,13 @@
-//! Private configuration snapshots shared by status and the container adapter.
+//! Private configuration snapshots for `OpenConnect` launches.
 
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use ctl_ipc::{VpnConnection, VpnSettings};
+use crate::vpn_service::Config;
+use ctl_ipc::VpnSettings;
 use zeroize::Zeroizing;
 
-// One base64 line must fit the entrypoint's 65,536-byte input limit.
 const MAX_ENV_BYTES: u64 = 48 * 1024;
 
 #[derive(Clone, Default)]
@@ -16,55 +16,8 @@ pub(crate) struct Metadata {
   pub(crate) username: Option<String>,
 }
 
-pub(crate) struct Config {
-  pub(crate) content: Zeroizing<String>,
-  pub(crate) metadata: Metadata,
-  pub(crate) runtime: crate::vpn_container::RuntimeMetadata,
-  pub(crate) cancellation: Option<tokio::sync::oneshot::Receiver<()>>,
-}
-
-impl Config {
-  pub(crate) fn from_connection(connection: &VpnConnection) -> io::Result<Self> {
-    connection
-      .validate()
-      .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-    let VpnSettings::Openconnect {
-      url,
-      username,
-      password,
-      auth_method,
-      target_ip,
-    } = &connection.settings
-    else {
-      return Err(invalid("expected an OpenConnect profile"));
-    };
-    let mut content = Zeroizing::new(String::new());
-    for (key, value) in [
-      ("VPN_URL", url.as_str()),
-      ("VPN_USERNAME", username.as_str()),
-      ("VPN_PASSWORD", password.as_str()),
-      (
-        "VPN_AUTH_METHOD",
-        auth_method.as_deref().unwrap_or_default(),
-      ),
-      ("TARGET_IP", target_ip.as_deref().unwrap_or_default()),
-    ] {
-      content.push_str(key);
-      content.push('=');
-      content.push_str(value);
-      content.push('\n');
-    }
-    Ok(Self {
-      content,
-      metadata: Metadata::new(url, username)?,
-      runtime: crate::vpn_container::RuntimeMetadata::for_connection(connection)?,
-      cancellation: None,
-    })
-  }
-}
-
 impl Metadata {
-  fn new(url: &str, username: &str) -> io::Result<Self> {
+  pub(crate) fn new(url: &str, username: &str) -> io::Result<Self> {
     if username.is_empty() || username.len() > 256 || username.chars().any(char::is_control) {
       return Err(invalid(
         "VPN username must be nonempty, at most 256 bytes, and contain no control characters",
@@ -115,7 +68,7 @@ fn display_gateway(url: &str) -> io::Result<String> {
 }
 
 /// Take one bounded snapshot on the blocking pool while the actor retains
-/// cancellation ownership. Docker receives these same immutable bytes.
+/// cancellation ownership. The worker receives only parsed settings.
 pub(crate) async fn read_file(path: PathBuf) -> io::Result<(PathBuf, Config)> {
   tokio::task::spawn_blocking(move || read_file_blocking(&path))
     .await
@@ -165,25 +118,10 @@ fn read_file_blocking(path: &Path) -> io::Result<(PathBuf, Config)> {
   if content.len() as u64 > MAX_ENV_BYTES {
     return Err(invalid("VPN env file must be at most 48 KiB"));
   }
-  let metadata = parse_metadata(&content)?;
-  let runtime = crate::vpn_container::RuntimeMetadata::for_env(
-    &path,
-    &content,
-    metadata.vpn_url.clone(),
-    metadata.username.clone(),
-  )?;
-  Ok((
-    path,
-    Config {
-      content,
-      metadata,
-      runtime,
-      cancellation: None,
-    },
-  ))
+  Ok((path, parse(&content)?))
 }
 
-fn parse_metadata(content: &str) -> io::Result<Metadata> {
+fn parse(content: &str) -> io::Result<Config> {
   if content.contains(['\r', '\0']) {
     return Err(invalid(
       "VPN env values cannot contain carriage returns or NUL",
@@ -191,9 +129,11 @@ fn parse_metadata(content: &str) -> io::Result<Metadata> {
   }
   let mut url = "";
   let mut username = "";
-  let mut password_present = false;
-  // Match entrypoint.sh's literal parser: no quotes, expansion, whitespace
-  // trimming, or inline comments; duplicate assignments use the last value.
+  let mut password = "";
+  let mut auth_method = None;
+  let mut target_ip = None;
+  // Preserve literal values. No quote removal, expansion, or inline comments.
+  // Duplicate assignments use the last value.
   for line in content.split('\n') {
     if line.is_empty() || line.starts_with('#') {
       continue;
@@ -204,15 +144,27 @@ fn parse_metadata(content: &str) -> io::Result<Metadata> {
     match key {
       "VPN_URL" => url = value,
       "VPN_USERNAME" => username = value,
-      "VPN_PASSWORD" => password_present = !value.is_empty(),
-      "VPN_AUTH_METHOD" | "TARGET_IP" => {}
+      "VPN_PASSWORD" => password = value,
+      "VPN_AUTH_METHOD" => auth_method = Some(value.to_owned()),
+      "TARGET_IP" => target_ip = Some(value.to_owned()),
       _ => return Err(invalid("VPN env file contains an unknown setting")),
     }
   }
-  if !password_present {
+  if password.is_empty() {
     return Err(invalid("VPN password is required"));
   }
-  Metadata::new(url, username)
+  Ok(Config {
+    metadata: Metadata::new(url, username)?,
+    settings: VpnSettings::Openconnect {
+      url: url.to_owned(),
+      username: username.to_owned(),
+      password: Zeroizing::new(password.to_owned()),
+      auth_method,
+      target_ip,
+    },
+    connection_id: None,
+    cancellation: None,
+  })
 }
 
 #[cfg(test)]

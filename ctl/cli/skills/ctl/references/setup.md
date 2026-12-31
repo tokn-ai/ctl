@@ -21,8 +21,8 @@ the user's request includes setup or the work requires an authorized setup.
 | Current service connections on a managed remote account | Open a shell on that account | `ctl who` or `ctl who --json` |
 | Clients viewing terminal sessions | `ctl -H HOST ctmux clients` | `ctmux clients` on the account |
 | Managed ports | `ctld` on Unix client | SSH service |
-| Local VPN | `ctld`, Docker or Podman | Local container engine |
-| Remote VPN | `ctld` on Unix client | SSH service, `ctl-agent`, `ctld`, Docker or Podman |
+| Local VPN | `ctld` with `vpnd` | On Windows only OpenConnect requires WSL |
+| Remote VPN | `ctld` on Unix client | SSH service, `ctl-agent`, `ctld` with `vpnd` |
 
 Keep terminal/task companion versions aligned with the client. `CTLD_BIN`,
 `CTMUXD_BIN`, and `CTL_TASKD_BIN` select explicit daemon executables; an override names an
@@ -158,5 +158,6 @@ ctmux ...` or `task ...` for a saved host. For a temporary SSH address or config
 alias, use `ctl --destination DESTINATION --remote-platform windows ctmux ...`
 or `task ...`. Install the `.exe` companions together on the remote
 PATH. The supported server shell is cmd.exe; custom shells and PowerShell are
-not covered by this transport. Host connect/disconnect, managed ports, and
-managed VPNs currently require a Unix client.
+not covered by this transport. Host connect/disconnect and managing a VPN
+over SSH currently require a Unix client. Windows supports local VPNs and
+can manage VPNs on the separate Local WSL host with the Linux helper.

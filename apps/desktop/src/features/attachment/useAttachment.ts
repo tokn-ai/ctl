@@ -573,7 +573,7 @@ export function useAttachment(
       if (!isCurrent()) {
         return;
       }
-      if (stateRef.current.phase === "ended" && event.event_type !== "attachment_exited" && event.event_type !== "history_synced") return;
+      if (stateRef.current.phase === "ended" && event.event_type !== "attachment_exited" && event.event_type !== "history_ready") return;
       if (!renderer) {
         throw new LocalizedError("pane.renderer_unavailable");
       }
@@ -606,7 +606,7 @@ export function useAttachment(
             return { ...current, session: { ...current.session, last_seen_at_ms: event.last_seen_at_ms } };
           });
           break;
-        case "checkpoint": {
+        case "replace": {
           diskPreviewRef.current = null;
           activitySource.hidden = undefined;
           historyRecovery.pause();
@@ -669,11 +669,9 @@ export function useAttachment(
           }
           break;
         }
-        case "history_synced": {
+        case "history_ready": {
           const snapshot = historySnapshotRef.current;
           if (!snapshot || snapshot.snapshot_id !== event.snapshot_id || snapshot.received) break;
-          if (event.history.sequence !== event.checkpoint.sequence ||
-            !sequenceAtLeast(appliedSequenceRef.current, event.checkpoint.sequence)) break;
           snapshot.received = true;
           if (stateRef.current.phase !== "ended") historyRecovery.watch(event.attachment_id);
           const finishHistory = (applied: boolean) => {
@@ -684,7 +682,7 @@ export function useAttachment(
               setState((current) => ({
                 ...current, history_loading: false,
                 history_gap: !applied,
-                history_limited: applied && (snapshot.truncated || event.history.truncated),
+                history_limited: applied && snapshot.truncated,
               }));
             } else {
               // A busy terminal may have advanced past the available replay.
@@ -695,16 +693,9 @@ export function useAttachment(
           };
           // Background history never joins the ordered acknowledgement tail.
           // The presenter publishes it only after replay reaches its live head.
-          // Decode and start inside the optional history task as well. A
-          // synchronous renderer error must not detach the live terminal.
+          // A synchronous renderer error must not detach the live terminal.
           const applyHistory = async () => renderer.syncHistory?.({
-            terminal_size: event.checkpoint.terminal_size,
-            rows: event.rows,
-            payload: decodeBase64(event.checkpoint.payload_base64),
-            input_prefix: decodeBase64(event.checkpoint.input_prefix_base64),
-            sequence: event.checkpoint.sequence,
-            snapshot_id: event.snapshot_id,
-            scrollback_limit: event.scrollback_limit,
+            snapshot_id: event.snapshot_id, rows: event.rows,
           }) ?? false;
           void applyHistory().then(finishHistory, () => finishHistory(false));
           break;
@@ -724,12 +715,11 @@ export function useAttachment(
           recordAppliedSequence(event.sequence_end);
           break;
         }
-        case "output":
-        case "screen_delta":
+        case "advance":
         case "renderer_catch_up": {
           const data = decodeBase64(event.data_base64);
-          const kind = event.event_type !== "renderer_catch_up" ? event.event_type
-            : BigInt(event.sequence_end) - BigInt(event.sequence_start) > BigInt(data.length) ? "screen_delta" : "output";
+          const kind = event.event_type !== "renderer_catch_up" ? event.kind
+            : BigInt(event.sequence_end) - BigInt(event.sequence_start) > BigInt(data.length) ? "repaint" : "raw";
           await renderer.write(data, event.sequence_end, event.sequence_start, kind);
           if (!isCurrent()) {
             return;
@@ -1055,8 +1045,10 @@ export function useAttachment(
         for (let attempt = 0; attempt < 2; attempt += 1) {
           openingAttempt = attempt;
           const resumeAttachmentId = attempt === 0 ? request.resume_attachment_id : undefined;
+          const depth = renderer.historyDepth?.();
           result = await openAttachment(
             {
+              ...(depth ? { history_rows: depth } : {}),
               target: openingSession.target,
               session: openingSession.terminal_id ?? openingSession.session_id,
               resume_from: resumeFrom,
@@ -1132,7 +1124,11 @@ export function useAttachment(
         activeAttachmentRef.current = result.attached.attachment_id;
         requiredSessionIdRef.current = null;
         unclaimed_attachment_id = null;
-        closeChannelRef.current = result.close;
+        const attachment_id = result.attached.attachment_id;
+        const unbind = renderer.bindHistoryRequest?.((history_rows) =>
+          requestAttachmentCheckpoint({ attachment_id, history_rows }));
+        const close = result.close;
+        closeChannelRef.current = () => { unbind?.(); close(); };
         setInputLease(result.attached.attachment_id, result.attached.input_lease);
         layoutLeaseOwnedRef.current = result.attached.layout_lease.owned_by_client;
         const acquireAfterAttach = resizeControlDesired && !result.attached.layout_lease.held;

@@ -256,6 +256,84 @@ async fn history_copy_and_mouse_scrolling_keep_the_status_on_the_bottom_row() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn browsing_a_reopened_pane_expands_only_its_frozen_history() -> Result<()> {
+  let mut daemon = TestDaemon::start().await?;
+  let session = daemon
+    .create_echo_session("demand", "log", canvas_size())
+    .await?;
+  let mut writer = Tui::start(&daemon, &session, COLUMNS, ROWS).await?;
+  writer
+    .wait_screen("writer ready", |screen| screen.contains("log:ready"))
+    .await?;
+  let lines = (0..320).fold(String::new(), |mut lines, line| {
+    writeln!(lines, "item-{line:03}").expect("write to string");
+    lines
+  });
+  writer.send(format!("\x1b[200~{lines}\x1b[201~").as_bytes())?;
+  writer
+    .wait_screen("last log row", |screen| screen.contains("log:item-319"))
+    .await?;
+
+  // A second process has no local output to replay and holds neither lease.
+  let mut reader = Tui::start(&daemon, &session, COLUMNS, ROWS).await?;
+  reader
+    .wait_screen("verified first window", |screen| {
+      let status = footer(screen);
+      status.contains("history 64 lines")
+        && !status.contains("syncing")
+        && !status.contains("incomplete")
+    })
+    .await?;
+  reader.send(b"\x02[g")?;
+  let expanded = reader
+    .wait_screen("first expansion preserves the top row", |screen| {
+      footer(screen).contains("COPY 193/280")
+    })
+    .await?;
+  let reviewed = expanded.row(0).to_owned();
+  assert!(reviewed.contains("log:item-"));
+  writer.send(b"intervening\r")?;
+  writer
+    .wait_screen("writer can continue", |screen| {
+      screen.contains("log:intervening")
+    })
+    .await?;
+  reader.send(b"g")?;
+  reader
+    .wait_screen(
+      "second expansion prepends the original first line",
+      |screen| footer(screen).contains("/322") && !footer(screen).contains("syncing"),
+    )
+    .await?;
+  reader.send(b"g")?;
+  reader
+    .wait_screen("first line is reachable", |screen| {
+      screen.contains("log:ready")
+    })
+    .await?;
+  reader.send(b"G")?;
+  reader
+    .wait_screen("copy excludes live appends", |screen| {
+      screen.contains("log:item-319") && !screen.contains("intervening")
+    })
+    .await?;
+  reader.send(b"q")?;
+  reader
+    .wait_screen("leaving copy shows current output", |screen| {
+      screen.contains("log:intervening")
+    })
+    .await?;
+  for tui in [&mut reader, &mut writer] {
+    tui.send(b"\x02d")?;
+    assert!(tui.wait_exit().await?.success());
+  }
+  drop(reader);
+  drop(writer);
+  daemon.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mouse_selection_waits_for_explicit_copy_and_keeps_the_scrolled_view() -> Result<()> {
   let mut daemon = TestDaemon::start().await?;
   let session = daemon

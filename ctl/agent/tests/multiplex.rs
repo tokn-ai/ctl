@@ -201,6 +201,7 @@ async fn open_services(control: &Client, udp: &Client) -> LiveServices {
       stream,
       &identity(),
       AttachRequest {
+        history_rows: None,
         session: session.session_id.clone(),
         resume_from: None,
         terminal_size: TerminalSize::default(),
@@ -247,6 +248,7 @@ async fn verify_and_terminate_session(socket: &Path, session_id: String) {
     UnixStream::connect(socket).await.unwrap(),
     &identity(),
     AttachRequest {
+      history_rows: None,
       session: session_id.clone(),
       resume_from: None,
       terminal_size: TerminalSize::default(),

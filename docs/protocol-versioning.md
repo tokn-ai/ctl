@@ -1351,3 +1351,18 @@ new field. Contracts `1.0.1`, `1.1.2`, `1.1.3` and `1.1.4` remain supported.
 The Windows console-host protocol and bootstrap format each start at private
 version 1. The `ctmux` data contract stays at `1.5.35` (build 35). Other named
 contracts and product version `0.2.0` are unchanged.
+
+## Per-attachment scrollback windows
+
+`ctmux` advances from `1.5.35` (build 35) to `1.5.36` (build 36).
+[On-demand scrollback](ctmux-protocol.md#on-demand-scrollback-in-1536)
+adds optional `history_rows` to `attach_session`, `resume_attachment` and
+`request_checkpoint`. The optional `history_manifest.deferred_rows` reports
+transferable rows preceding the requested suffix. When a budget is set,
+the inline preview array is bounded to 1 KiB. Existing verification,
+delta, compression, presentation credit and completion rules apply to the
+selected window. All earlier negotiated contracts and clients omitting
+the depth at open retain their full-window behavior. The client events
+`replace`, `advance` and `history_ready` are local. Binary frame tags and
+automation subscriptions are unchanged. All other named contracts and
+product version `0.2.0` are unchanged.

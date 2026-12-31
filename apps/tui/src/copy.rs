@@ -1,3 +1,4 @@
+use crate::model::HistoryCoverage;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
@@ -37,13 +38,23 @@ enum Selection {
   Complete { anchor: Position, end: Position },
 }
 
-/// Immutable styled rows: output and checkpoint replacement cannot move a selection.
+/// Physical row coordinates at the moment the user entered copy mode.
+/// Only continuous output on the same grid preserves this relationship.
+pub struct HistoryAnchor {
+  pub base: String,
+  pub scrolled: usize,
+  pub depth: usize,
+}
+
+/// Output and checkpoint replacement cannot move a frozen selection.
 pub struct CopyMode {
+  pub history_anchor: Option<HistoryAnchor>,
   pub lines: Vec<Vec<char>>,
   pens: Vec<Vec<(std::ops::Range<usize>, avt::Pen)>>,
   soft_wrapped: Vec<bool>,
   pub cursor: Position,
   pub top: usize,
+  pub viewport_rows: usize,
   pub left: usize,
   selection: Option<Selection>,
   drag_state: DragState,
@@ -51,7 +62,7 @@ pub struct CopyMode {
   searching: bool,
   backwards: bool,
   pub notice: String,
-  pub history_gap: bool,
+  pub coverage: HistoryCoverage,
   pub bottom_behavior: BottomBehavior,
 }
 
@@ -62,6 +73,7 @@ impl CopyMode {
       .map(|line| line.chars().collect())
       .collect();
     Self {
+      history_anchor: None,
       cursor: Position {
         row: lines.len().saturating_sub(1),
         column: 0,
@@ -70,6 +82,7 @@ impl CopyMode {
       pens: vec![Vec::new(); lines.len()],
       lines,
       top: 0,
+      viewport_rows: 1,
       left: 0,
       selection: None,
       drag_state: DragState::Idle,
@@ -77,7 +90,7 @@ impl CopyMode {
       searching: false,
       backwards: false,
       notice: String::new(),
-      history_gap: false,
+      coverage: HistoryCoverage::Complete,
       bottom_behavior: BottomBehavior::Stay,
     }
   }
@@ -132,6 +145,46 @@ impl CopyMode {
     mode
   }
 
+  pub fn wants_full_history(&self) -> bool {
+    self.searching || !self.query.is_empty()
+  }
+
+  /// Prepend only rows older than the frozen screen. Existing characters,
+  /// styles, the selection and the top visible cell stay fixed.
+  pub fn prepend_history(&mut self, rows: Vec<ctmux_proto::TerminalHistoryRow>) {
+    let count = rows.len();
+    if count == 0 {
+      return;
+    }
+    let mut prefix = Self::from_rows(Vec::new(), rows, 1);
+    prefix.lines.append(&mut self.lines);
+    prefix.pens.append(&mut self.pens);
+    prefix.soft_wrapped.append(&mut self.soft_wrapped);
+    self.lines = prefix.lines;
+    self.pens = prefix.pens;
+    self.soft_wrapped = prefix.soft_wrapped;
+    self.cursor.row += count;
+    self.top += count;
+    if let Some(binding) = &mut self.history_anchor {
+      binding.depth += count;
+    }
+    match &mut self.selection {
+      Some(Selection::Complete { anchor, end }) => {
+        anchor.row += count;
+        end.row += count;
+      }
+      Some(Selection::Extending { anchor }) => anchor.row += count,
+      None => {}
+    }
+    if let DragState::Pressed { anchor, .. } = &mut self.drag_state {
+      anchor.row += count;
+    }
+    if !self.searching && self.notice == "No match" {
+      self.notice.clear();
+      self.search(self.backwards);
+    }
+  }
+
   pub fn pen(&self, position: Position) -> avt::Pen {
     let Some(row) = self.pens.get(position.row) else {
       return avt::Pen::default();
@@ -172,6 +225,7 @@ impl CopyMode {
   }
 
   pub fn fit(&mut self, width: usize, height: usize) {
+    self.viewport_rows = height.max(1);
     self.cursor.row = self.cursor.row.min(self.lines.len().saturating_sub(1));
     self.cursor.column = self.cursor.column.min(self.line_len().saturating_sub(1));
     self.top = self.top.min(self.cursor.row);
@@ -508,10 +562,11 @@ impl CopyMode {
       " COPY {}/{}{}{} | arrows/PgUp/PgDn | Ctrl+Space select, Alt+w copy | v/y vi | /? search | q exit",
       self.cursor.row + 1,
       self.lines.len(),
-      if self.history_gap {
-        " | Snapshot incomplete"
-      } else {
-        ""
+      match self.coverage {
+        HistoryCoverage::Syncing => " | Loading history",
+        HistoryCoverage::Complete => "",
+        HistoryCoverage::Limited => " | History limited",
+        HistoryCoverage::Incomplete => " | Snapshot incomplete",
       },
       if self.notice.is_empty() {
         String::new()
@@ -1006,7 +1061,7 @@ mod tests {
   #[test]
   fn missing_history_is_visible_without_changing_copied_lines() {
     let mut mode = CopyMode::new(vec!["retained output".into()]);
-    mode.history_gap = true;
+    mode.coverage = HistoryCoverage::Incomplete;
     assert!(mode.status().starts_with(" COPY 1/1 | Snapshot incomplete"));
     assert_eq!(mode.lines[0].iter().collect::<String>(), "retained output");
   }

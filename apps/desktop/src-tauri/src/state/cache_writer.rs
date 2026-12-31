@@ -78,7 +78,8 @@ struct WriteBatch {
 }
 
 fn output_range(event: &AttachmentEvent) -> Option<Range<u64>> {
-  let AttachmentEvent::Output {
+  let AttachmentEvent::Advance {
+    kind: ctmux_client::AdvanceKind::Raw,
     sequence_start,
     sequence_end,
     data,
@@ -197,15 +198,14 @@ impl CacheWriter {
   pub(super) fn enqueue(&self, event: &AttachmentEvent) {
     if !matches!(
       event,
-      AttachmentEvent::Checkpoint { .. }
-        | AttachmentEvent::Output { .. }
-        | AttachmentEvent::ScreenDelta { .. }
+      AttachmentEvent::Replace { .. }
+        | AttachmentEvent::Advance { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
-        | AttachmentEvent::HistorySynced { .. }
+        | AttachmentEvent::HistoryReady { .. }
     ) {
       return;
     }
-    let checkpoint = matches!(event, AttachmentEvent::Checkpoint { .. });
+    let checkpoint = matches!(event, AttachmentEvent::Replace { .. });
     let mut recovery = self.recovery.lock().expect("cache recovery mutex poisoned");
     if recovery.waiting && !checkpoint {
       return;
@@ -266,10 +266,7 @@ async fn run_writer(
       .expect("cache recovery mutex poisoned")
       .epoch;
     if batch.epoch == current_epoch {
-      let checkpoint = matches!(
-        batch.events.as_slice(),
-        [AttachmentEvent::Checkpoint { .. }]
-      );
+      let checkpoint = matches!(batch.events.as_slice(), [AttachmentEvent::Replace { .. }]);
       match persist(batch.events).await {
         Ok(()) if checkpoint => {
           written_epoch = Some(batch.epoch);
@@ -314,8 +311,8 @@ async fn run_writer(
 
 fn event_bytes(event: &AttachmentEvent) -> usize {
   match event {
-    AttachmentEvent::Output { data, .. } | AttachmentEvent::ScreenDelta { data, .. } => data.len(),
-    AttachmentEvent::Checkpoint {
+    AttachmentEvent::Advance { data, .. } => data.len(),
+    AttachmentEvent::Replace {
       checkpoint,
       history,
       ..
@@ -324,27 +321,9 @@ fn event_bytes(event: &AttachmentEvent) -> usize {
       .len()
       .saturating_add(checkpoint.input_prefix.len())
       .saturating_add(history.lines.iter().map(String::len).sum::<usize>()),
-    AttachmentEvent::HistorySynced {
-      checkpoint,
-      history,
-      rows,
-      ..
-    } => checkpoint
-      .payload
+    AttachmentEvent::HistoryReady { snapshot_id, rows } => snapshot_id
       .len()
-      .saturating_add(checkpoint.input_prefix.len())
-      .saturating_add(history.lines.iter().map(String::len).sum::<usize>())
-      .saturating_add(
-        rows
-          .iter()
-          .fold(std::mem::size_of_val(rows.as_slice()), |bytes, row| {
-            // enqueue clones these vectors at their length, not source capacity.
-            // Dense styles can occupy far more memory than their literal text.
-            bytes
-              .saturating_add(row.text.len())
-              .saturating_add(std::mem::size_of_val(row.styles.as_slice()))
-          }),
-      ),
+      .saturating_add(ctmux_client::history::decoded_rows_bytes(rows)),
     _ => 1,
   }
 }
@@ -356,7 +335,8 @@ mod tests {
   use tokio::sync::Notify;
 
   fn output(sequence: u64) -> AttachmentEvent {
-    AttachmentEvent::Output {
+    AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start: sequence,
       sequence_end: sequence + 1,
       data: vec![b'x'],
@@ -364,7 +344,7 @@ mod tests {
   }
 
   fn checkpoint(sequence: u64) -> AttachmentEvent {
-    AttachmentEvent::Checkpoint {
+    AttachmentEvent::Replace {
       checkpoint: ctmux_proto::TerminalCheckpoint {
         format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
         format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,
@@ -424,25 +404,13 @@ mod tests {
   #[tokio::test(start_paused = true)]
   async fn bursts_preserve_frames_and_flush_at_every_barrier_and_on_finish() {
     let (writer, mut saved) = recording_writer(MAX_QUEUED_BYTES);
-    let AttachmentEvent::Checkpoint {
-      checkpoint: screen,
-      history,
-      ..
-    } = checkpoint(2)
-    else {
-      unreachable!()
-    };
     let expected = [
       vec![output(0), output(1)],
       vec![checkpoint(2)],
       vec![output(2), output(3)],
-      vec![AttachmentEvent::HistorySynced {
+      vec![AttachmentEvent::HistoryReady {
         snapshot_id: "snapshot".into(),
-        checkpoint: screen,
-        history,
-        rows: vec![],
-        scrollback_limit: 4,
-        history_gap: false,
+        rows: [].into(),
       }],
       vec![output(4)],
       vec![AttachmentEvent::PtyGeometryChanged {
@@ -452,13 +420,15 @@ mod tests {
       vec![output(5), output(6)],
       vec![output(6)], // Overlap.
       vec![output(9)], // Gap.
-      vec![AttachmentEvent::Output {
+      vec![AttachmentEvent::Advance {
+        kind: ctmux_client::AdvanceKind::Raw,
         sequence_start: 10,
         sequence_end: 12,
         data: vec![b'x'],
       }],
       vec![output(12), output(13)],
-      vec![AttachmentEvent::ScreenDelta {
+      vec![AttachmentEvent::Advance {
+        kind: ctmux_client::AdvanceKind::Repaint,
         sequence_start: 14,
         sequence_end: 512,
         data: b"\r42".to_vec(),
@@ -479,7 +449,8 @@ mod tests {
 
   #[tokio::test]
   async fn screen_delta_queue_capacity_counts_the_payload() {
-    let delta = AttachmentEvent::ScreenDelta {
+    let delta = AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Repaint,
       sequence_start: 0,
       sequence_end: 510,
       data: b"\r42".to_vec(),
@@ -498,7 +469,8 @@ mod tests {
       writer.enqueue(&output(sequence));
     }
     let start = MAX_BATCH_EVENTS as u64 + 1;
-    let large = AttachmentEvent::Output {
+    let large = AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start: start,
       sequence_end: start + MAX_BATCH_BYTES as u64,
       data: vec![b'x'; MAX_BATCH_BYTES],
@@ -518,7 +490,8 @@ mod tests {
     writer.enqueue(&output(1));
     tokio::task::yield_now().await;
     assert_eq!(capacity.available_permits(), 1);
-    writer.enqueue(&AttachmentEvent::Output {
+    writer.enqueue(&AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start: 2,
       sequence_end: 4,
       data: vec![b'x'; 2],
@@ -626,7 +599,7 @@ mod tests {
     let saved = saved.lock().unwrap();
     assert_eq!(saved.len(), 2);
     assert!(
-      matches!(saved[1], AttachmentEvent::Checkpoint { ref checkpoint, .. } if checkpoint.sequence == 2)
+      matches!(saved[1], AttachmentEvent::Replace { ref checkpoint, .. } if checkpoint.sequence == 2)
     );
     assert!(gaps.load(Ordering::SeqCst) > 0);
   }
@@ -648,7 +621,8 @@ mod tests {
       1,
       1,
     );
-    writer.enqueue(&AttachmentEvent::Output {
+    writer.enqueue(&AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start: 0,
       sequence_end: 2,
       data: vec![b'x'; 2],
@@ -658,21 +632,11 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn styled_history_is_charged_for_cloned_spans_before_enqueue() {
+  async fn shared_history_is_charged_for_style_storage_before_enqueue() {
     use ctmux_proto::{TerminalColor, TerminalHistoryRow, TerminalHistoryStyleSpan, TerminalStyle};
-    for styled in [false, true] {
-      let AttachmentEvent::Checkpoint {
-        checkpoint,
-        history,
-        ..
-      } = checkpoint(0)
-      else {
-        unreachable!()
-      };
-      let event = AttachmentEvent::HistorySynced {
+    for (styled, reserved) in [(false, 0), (true, 0), (false, 4_096)] {
+      let event = AttachmentEvent::HistoryReady {
         snapshot_id: "styles".into(),
-        checkpoint,
-        history,
         rows: vec![TerminalHistoryRow {
           text: "x".repeat(64),
           wrapped: false,
@@ -688,13 +652,11 @@ mod tests {
               })
               .collect()
           } else {
-            // Unused source capacity is not copied and must not reject a
-            // small plain snapshot which fits in the writer's byte budget.
-            Vec::with_capacity(4_096)
+            // A shared snapshot retains even spare allocation while queued.
+            Vec::with_capacity(reserved)
           },
-        }],
-        scrollback_limit: 1,
-        history_gap: false,
+        }]
+        .into(),
       };
       let saved = Arc::new(AtomicUsize::new(0));
       let gaps = Arc::new(AtomicUsize::new(0));
@@ -722,9 +684,10 @@ mod tests {
       let writer = CacheWriter::start(persist, gap, request, 1, 512);
       writer.enqueue(&event);
       writer.finish().await.unwrap();
-      assert_eq!(saved.load(Ordering::SeqCst), usize::from(!styled));
-      assert_eq!(requests.load(Ordering::SeqCst), usize::from(styled));
-      assert_eq!(gaps.load(Ordering::SeqCst), usize::from(styled));
+      let exceeds_budget = styled || reserved != 0;
+      assert_eq!(saved.load(Ordering::SeqCst), usize::from(!exceeds_budget));
+      assert_eq!(requests.load(Ordering::SeqCst), usize::from(exceeds_budget));
+      assert_eq!(gaps.load(Ordering::SeqCst), usize::from(exceeds_budget));
     }
   }
 }

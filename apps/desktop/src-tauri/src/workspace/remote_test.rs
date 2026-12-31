@@ -219,6 +219,7 @@ async fn restore_phase(directory: &Path, target: &ConnectionTargetDto) -> Result
       version: "test".into(),
     },
     AttachRequest {
+      history_rows: None,
       session: session_id.clone(),
       resume_from: None,
       terminal_size: ctmux_proto::TerminalSize::default(),

@@ -1,7 +1,7 @@
 use crate::{
   Result,
   deadline::{self, ConnectionMode},
-  model::Model,
+  model::{HistoryCoverage, Model},
   transport::Transport,
 };
 use ctmux_client::{
@@ -21,6 +21,7 @@ use std::{
 use tokio::task::JoinHandle;
 
 mod scrollback;
+mod window;
 use scrollback::Scrollback;
 
 /// Fresh-attachment preferences and explicit changes made before reconnect.
@@ -30,6 +31,7 @@ pub struct ReconnectLeases {
   pub layout: bool,
   input_change: Option<bool>,
   layout_change: Option<bool>,
+  history_rows: u64,
 }
 
 impl ReconnectLeases {
@@ -39,11 +41,17 @@ impl ReconnectLeases {
       layout,
       input_change: None,
       layout_change: None,
+      history_rows: 0,
     }
   }
 
   fn attach_request(self, terminal_id: &str, size: TerminalSize) -> AttachRequest {
     AttachRequest {
+      history_rows: Some(
+        self
+          .history_rows
+          .max(ctmux_proto::initial_history_rows(size.rows)),
+      ),
       session: terminal_id.into(),
       resume_from: None,
       terminal_size: size,
@@ -95,8 +103,9 @@ pub struct Pane {
   runner: Option<JoinHandle<()>>,
   checkpoint_ready: bool,
   sequence: u64,
+  window: window::Window,
   history_snapshot_id: Option<String>,
-  history_boundary: u64,
+  history_base: Option<HistoryBase>,
   replay: VecDeque<ReplayChunk>,
   replay_bytes: usize,
   history_job: Option<JoinHandle<std::io::Result<PreparedHistory>>>,
@@ -139,12 +148,19 @@ struct ReplayChunk {
   data: Vec<u8>,
 }
 
+struct HistoryBase {
+  checkpoint: TerminalCheckpoint,
+  prefix: Vec<TerminalHistoryRow>,
+  scrollback_limit: u64,
+  limited: bool,
+}
+
 struct PreparedHistory {
   snapshot_id: String,
   sequence: u64,
   vt: avt::Vt,
   pending: Vec<u8>,
-  history_gap: bool,
+  limited: bool,
 }
 
 fn replay_history(
@@ -158,7 +174,7 @@ fn replay_history(
         "history replay has a gap",
       ));
     }
-    prepared.history_gap |= ctmux_client::history::feed_projection_with_evictions(
+    prepared.limited |= ctmux_client::history::feed_projection_with_evictions(
       &mut prepared.vt,
       &mut prepared.pending,
       &chunk.data,
@@ -272,8 +288,9 @@ impl Pane {
       runner: Some(runner),
       checkpoint_ready: false,
       sequence: attached.replay_from,
+      window: window::Window::default(),
       history_snapshot_id: None,
-      history_boundary: attached.replay_from,
+      history_base: None,
       replay: VecDeque::new(),
       replay_bytes: 0,
       history_job: None,
@@ -559,7 +576,7 @@ impl Pane {
 
   async fn apply_event(&mut self, event: AttachmentEvent) -> Result<Option<String>> {
     match event {
-      AttachmentEvent::Checkpoint {
+      AttachmentEvent::Replace {
         checkpoint,
         history,
         history_manifest,
@@ -569,35 +586,41 @@ impl Pane {
         if let Some(scrollback) = &mut self.scrollback {
           scrollback.checkpoint(
             history.generation,
-            history_manifest
-              .as_ref()
-              .map(|manifest| manifest.scrollback_limit),
+            history_manifest.as_ref(),
             !history.lines.is_empty(),
           );
         }
+        let prefix = self.window.replace(
+          &self.model,
+          self.sequence,
+          &checkpoint,
+          history_manifest.as_ref(),
+        );
         self.sequence = checkpoint.sequence;
-        self.history_boundary = checkpoint.sequence;
-        self.history_snapshot_id = history_manifest.map(|manifest| manifest.snapshot_id);
+        self.history_snapshot_id = history_manifest
+          .as_ref()
+          .map(|manifest| manifest.snapshot_id.clone());
         self.model.restore(&checkpoint);
         self.checkpoint_ready = true;
-        self.model.history_gap = history_gap || history.truncated;
+        self.model.coverage = if history_gap {
+          HistoryCoverage::Incomplete
+        } else {
+          HistoryCoverage::verified(history.truncated)
+        };
         self.model.set_history(history.lines);
-        accept_buffered_ack(
-          self
-            .control
-            .acknowledge_checkpoint(checkpoint.sequence)
-            .await,
-        )?;
+        self.history_base = history_manifest.map(|manifest| HistoryBase {
+          checkpoint,
+          prefix,
+          scrollback_limit: manifest.scrollback_limit,
+          limited: manifest.truncated,
+        });
+        accept_buffered_ack(self.control.acknowledge_checkpoint(self.sequence).await)?;
       }
-      AttachmentEvent::Output {
+      AttachmentEvent::Advance {
         data,
         sequence_start,
         sequence_end,
-      }
-      | AttachmentEvent::ScreenDelta {
-        data,
-        sequence_start,
-        sequence_end,
+        ..
       } => {
         self
           .apply_output(data, sequence_start, sequence_end)
@@ -608,21 +631,15 @@ impl Pane {
         observed_sequence,
       } => {
         self.cancel_history();
+        self.window = window::Window::default();
         self.model.resize(&terminal_size);
         if let Some(scrollback) = &mut self.scrollback {
-          scrollback.changed(&self.model);
+          scrollback.changed(&self.model, self.window.deferred_rows);
         }
         accept_buffered_ack(self.control.acknowledge_geometry(observed_sequence).await)?;
       }
-      AttachmentEvent::HistorySynced {
-        snapshot_id,
-        checkpoint,
-        rows,
-        scrollback_limit,
-        history_gap,
-        ..
-      } => {
-        self.start_history_transfer(snapshot_id, checkpoint, rows, scrollback_limit, history_gap);
+      AttachmentEvent::HistoryReady { snapshot_id, rows } => {
+        self.start_history_transfer(snapshot_id, rows);
       }
       AttachmentEvent::ViewChanged { view } => self.queue_view_update(view),
       AttachmentEvent::PaneMoveResult {
@@ -677,16 +694,15 @@ impl Pane {
     sequence_start: u64,
     sequence_end: u64,
   ) -> Result<()> {
-    let before = self
-      .scrollback
-      .as_ref()
-      .map(|_| self.model.scrollback_stamp());
+    let before = self.model.scrollback_stamp();
     let reply = self.model.feed(&data);
     self.sequence = sequence_end;
+    let after = self.model.scrollback_stamp();
+    self.window.advance(before, after);
     if let Some(scrollback) = &mut self.scrollback
-      && before.is_some_and(|before| before != self.model.scrollback_stamp())
+      && before != after
     {
-      scrollback.changed(&self.model);
+      scrollback.changed(&self.model, self.window.deferred_rows);
     }
     if self.history_snapshot_id.is_some() {
       self.replay_bytes += data.len();
@@ -696,7 +712,7 @@ impl Pane {
         data,
       });
       if self.replay_bytes > MAX_HISTORY_REPLAY_BYTES {
-        self.model.history_gap = true;
+        self.model.coverage = HistoryCoverage::Incomplete;
         self.cancel_history();
         let _ignored = self.control.request_checkpoint().await;
       }
@@ -708,29 +724,40 @@ impl Pane {
   fn start_history_transfer(
     &mut self,
     snapshot_id: String,
-    checkpoint: TerminalCheckpoint,
-    rows: Vec<TerminalHistoryRow>,
-    scrollback_limit: u64,
-    history_gap: bool,
+    rows: std::sync::Arc<[TerminalHistoryRow]>,
   ) {
-    if self.history_snapshot_id.as_deref() != Some(snapshot_id.as_str())
-      || checkpoint.sequence != self.history_boundary
-    {
+    if self.history_snapshot_id.as_deref() != Some(snapshot_id.as_str()) {
       return;
     }
+    let Some(HistoryBase {
+      checkpoint,
+      mut prefix,
+      scrollback_limit,
+      limited,
+    }) = self.history_base.take()
+    else {
+      return;
+    };
     let chunks = self.replay.iter().cloned().collect();
     if let Some(job) = self.history_job.take() {
       job.abort();
     }
     self.history_job = Some(tokio::task::spawn_blocking(move || {
-      let vt = ctmux_client::history::restore_projection(&checkpoint, &rows, scrollback_limit)?;
+      let projection = if prefix.is_empty() {
+        rows.as_ref()
+      } else {
+        prefix.extend_from_slice(&rows);
+        &prefix
+      };
+      let vt =
+        ctmux_client::history::restore_projection(&checkpoint, projection, scrollback_limit)?;
       replay_history(
         PreparedHistory {
           snapshot_id,
           sequence: checkpoint.sequence,
           vt,
           pending: checkpoint.input_prefix,
-          history_gap,
+          limited,
         },
         chunks,
       )
@@ -815,13 +842,14 @@ impl Pane {
           if self.model.adopt_history_projection(
             prepared.vt,
             prepared.pending,
-            prepared.history_gap,
+            HistoryCoverage::verified(prepared.limited),
           ) {
+            self.window.verified = true;
             if let Some(scrollback) = &mut self.scrollback {
-              scrollback.history_synced();
+              scrollback.history_synced(self.window.deferred_rows);
             }
           } else {
-            self.model.history_gap = true;
+            self.model.coverage = HistoryCoverage::Incomplete;
             let _ignored = self.control.request_checkpoint().await;
           }
           self.cancel_history();
@@ -839,7 +867,7 @@ impl Pane {
       }
       Ok(Ok(_)) => {}
       _ => {
-        self.model.history_gap = true;
+        self.model.coverage = HistoryCoverage::Incomplete;
         self.cancel_history();
         let _ignored = self.control.request_checkpoint().await;
       }
@@ -848,6 +876,7 @@ impl Pane {
 
   fn cancel_history(&mut self) {
     self.history_snapshot_id = None;
+    self.history_base = None;
     self.replay.clear();
     self.replay_bytes = 0;
     if let Some(job) = self.history_job.take() {
@@ -855,17 +884,39 @@ impl Pane {
     }
   }
 
-  pub fn history_gap(&self) -> bool {
-    self.model.history_gap || self.history_snapshot_id.is_some()
+  pub fn freeze_history(&self, width: usize) -> crate::copy::CopyMode {
+    self
+      .window
+      .freeze(&self.model, width, self.history_snapshot_id.is_some())
+  }
+
+  pub fn update_copy(&mut self, copy: &mut crate::copy::CopyMode) {
+    if self.history_snapshot_id.is_none()
+      && let Some(depth) = self.window.review(&self.model, copy)
+      && self.connected
+      && self.control.try_request_history_rows(depth)
+    {
+      self.window.requested = Some(depth);
+      self.reconnect_leases.history_rows = depth;
+    }
+  }
+
+  /// A local archive cannot promise rows that were never requested.
+  pub fn archive_history_gap(&self) -> bool {
+    self.model.coverage != HistoryCoverage::Complete
+      || self.history_snapshot_id.is_some()
+      || self.window.deferred_rows != 0
   }
 
   pub fn history_state(&self) -> Option<&'static str> {
     if self.history_snapshot_id.is_some() {
-      Some("syncing")
-    } else if self.model.history_gap {
-      Some("incomplete")
-    } else {
-      None
+      return Some("syncing");
+    }
+    match self.model.coverage {
+      HistoryCoverage::Syncing => Some("syncing"),
+      HistoryCoverage::Complete => None,
+      HistoryCoverage::Limited => Some("limited"),
+      HistoryCoverage::Incomplete => Some("incomplete"),
     }
   }
 
@@ -1187,6 +1238,7 @@ mod tests {
       transport.connect().await?,
       &identity(),
       AttachRequest {
+        history_rows: None,
         session: terminal_id,
         resume_from: None,
         terminal_size: TerminalSize::default(),

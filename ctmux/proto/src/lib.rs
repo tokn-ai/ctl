@@ -42,7 +42,7 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Internal protocol build; incrementing this does not publish a new contract.
-pub const PROTOCOL_BUILD: u16 = 35;
+pub const PROTOCOL_BUILD: u16 = 36;
 /// First published wire contract. Keep this identity immutable.
 pub const CONTRACT_V1_0_13: ProtocolVersion = ProtocolVersion::new(1, 0, 13);
 /// Published compatible addition: paged history and checkpoint recovery.
@@ -89,7 +89,9 @@ pub const CONTRACT_V1_5_33: ProtocolVersion = ProtocolVersion::new(1, 5, 33);
 pub const CONTRACT_V1_5_34: ProtocolVersion = ProtocolVersion::new(1, 5, 34);
 /// Negotiated input handoffs and timed borrowing.
 pub const CONTRACT_V1_5_35: ProtocolVersion = ProtocolVersion::new(1, 5, 35);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_5_35;
+/// Per-attachment scrollback windows and on-demand expansion.
+pub const CONTRACT_V1_5_36: ProtocolVersion = ProtocolVersion::new(1, 5, 36);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_5_36;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_13,
   CONTRACT_V1_1_14,
@@ -114,6 +116,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_5_33,
   CONTRACT_V1_5_34,
   CONTRACT_V1_5_35,
+  CONTRACT_V1_5_36,
 ];
 
 #[must_use]
@@ -141,6 +144,7 @@ pub const fn supports_view_zoom(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -168,6 +172,7 @@ pub const fn supports_pane_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -194,6 +199,7 @@ pub const fn supports_divider_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -220,6 +226,7 @@ pub const fn supports_layout_lease_notifications(version: ProtocolVersion) -> bo
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -245,6 +252,7 @@ pub const fn supports_extended_keys(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -269,6 +277,7 @@ pub const fn supports_pane_moves(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -292,6 +301,7 @@ pub const fn supports_session_rename(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -314,6 +324,7 @@ pub const fn supports_styled_history(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -335,6 +346,7 @@ pub const fn supports_session_statistics(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -355,6 +367,7 @@ pub const fn supports_client_presence(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -373,6 +386,7 @@ const fn uses_binary_server_frames(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -391,6 +405,7 @@ pub const fn supports_session_archive(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -408,6 +423,7 @@ pub const fn supports_incremental_history(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -424,6 +440,7 @@ pub const fn supports_state_delivery(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -439,6 +456,7 @@ pub const fn supports_avt_deltas(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -453,6 +471,7 @@ pub const fn supports_program_status(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -466,6 +485,7 @@ pub const fn supports_compact_history(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_5_33
       | CONTRACT_V1_5_34
       | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -473,7 +493,12 @@ pub const fn supports_compact_history(version: ProtocolVersion) -> bool {
 pub const fn supports_event_subscriptions(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_5_31 | CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+    CONTRACT_V1_5_31
+      | CONTRACT_V1_5_32
+      | CONTRACT_V1_5_33
+      | CONTRACT_V1_5_34
+      | CONTRACT_V1_5_35
+      | CONTRACT_V1_5_36
   )
 }
 
@@ -481,7 +506,7 @@ pub const fn supports_event_subscriptions(version: ProtocolVersion) -> bool {
 pub const fn supports_pane_lifecycle(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+    CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35 | CONTRACT_V1_5_36
   )
 }
 
@@ -489,18 +514,39 @@ pub const fn supports_pane_lifecycle(version: ProtocolVersion) -> bool {
 pub const fn supports_pane_capture(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+    CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35 | CONTRACT_V1_5_36
   )
 }
 
 #[must_use]
 pub const fn supports_pane_send(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_5_34 | CONTRACT_V1_5_35)
+  matches!(
+    version,
+    CONTRACT_V1_5_34 | CONTRACT_V1_5_35 | CONTRACT_V1_5_36
+  )
 }
 
 #[must_use]
 pub const fn supports_input_handoff(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_5_35)
+  matches!(version, CONTRACT_V1_5_35 | CONTRACT_V1_5_36)
+}
+
+#[must_use]
+pub const fn supports_history_window(version: ProtocolVersion) -> bool {
+  matches!(version, CONTRACT_V1_5_36)
+}
+
+/// An attachment may request fewer physical rows than the terminal retains.
+pub const MAX_HISTORY_ROWS: u64 = 10_000;
+
+#[must_use]
+pub fn initial_history_rows(viewport_rows: u16) -> u64 {
+  (u64::from(viewport_rows) * 2).clamp(64, MAX_HISTORY_ROWS)
+}
+
+#[must_use]
+pub fn valid_history_window(version: ProtocolVersion, rows: u64) -> bool {
+  supports_history_window(version) && (1..=MAX_HISTORY_ROWS).contains(&rows)
 }
 
 #[must_use]
@@ -656,6 +702,11 @@ pub struct TerminalHistoryRow {
   pub styles: Vec<TerminalHistoryStyleSpan>,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicates borrow the field.
+fn is_zero(value: &u64) -> bool {
+  *value == 0
+}
+
 /// Identifies one frozen, bounded history window paired with a live checkpoint.
 /// Canonical content is UTF-8 JSONL of `TerminalHistoryRow`, including a final
 /// newline. Byte pages can split rows and UTF-8 characters. SHA-256 checks this
@@ -667,6 +718,9 @@ pub struct TerminalHistoryManifest {
   pub generation: u64,
   pub revision: u64,
   pub total_rows: u64,
+  /// Transferable rows preceding this window. Independent of source truncation.
+  #[serde(default, skip_serializing_if = "is_zero")]
+  pub deferred_rows: u64,
   pub total_bytes: u64,
   pub total_lines: u64,
   pub first_line: u64,
@@ -1085,12 +1139,14 @@ impl SessionUsage {
   }
 }
 
-/// Optional metadata sent only on the opening attach or resume frame in 1.3.23.
-/// Historical requests with the same message discriminants omit this field.
+/// Optional metadata for the opening attach or resume frame.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OpeningRequest {
   #[serde(flatten)]
   pub request: ClientMessage,
+  /// Newest physical rows to transfer at each checkpoint, since 1.5.36.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub history_rows: Option<u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub client_identity: Option<ctl_core::presence::ClientIdentity>,
 }
@@ -1483,7 +1539,11 @@ pub enum ClientMessage {
     content_hash: String,
   },
   /// Recover a fresh checkpoint without acquiring an input or layout lease.
-  RequestCheckpoint,
+  RequestCheckpoint {
+    /// Change the window for this attachment. Omission keeps the current depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_rows: Option<u64>,
+  },
   Detach,
 }
 
@@ -2044,6 +2104,32 @@ mod tests {
   }
 
   #[test]
+  fn checkpoint_depth_is_optional_and_only_negotiated_for_history_windows() {
+    assert_eq!(initial_history_rows(24), 64);
+    assert_eq!(initial_history_rows(100), 200);
+    assert_eq!(initial_history_rows(u16::MAX), MAX_HISTORY_ROWS);
+    for rows in [0, 1, 64, 10_000, 10_001, u64::MAX] {
+      assert!(!valid_history_window(CONTRACT_V1_5_35, rows));
+      assert_eq!(
+        valid_history_window(PROTOCOL_VERSION, rows),
+        (1..=10_000).contains(&rows)
+      );
+    }
+    for history_rows in [None, Some(256)] {
+      let message = ClientMessage::RequestCheckpoint { history_rows };
+      let mut expected = serde_json::json!({"type":"request_checkpoint"});
+      if let Some(rows) = history_rows {
+        expected["history_rows"] = rows.into();
+      }
+      assert_eq!(serde_json::to_value(&message).unwrap(), expected);
+      assert_eq!(
+        serde_json::from_value::<ClientMessage>(expected).unwrap(),
+        message
+      );
+    }
+  }
+
+  #[test]
   fn history_requests_and_byte_pages_round_trip_with_snake_case_fields() {
     let request = ClientMessage::HistoryRequest {
       snapshot_id: "snapshot".into(),
@@ -2514,9 +2600,9 @@ mod tests {
   }
 
   #[test]
-  fn input_handoffs_retain_all_earlier_contracts() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 5, 35));
-    assert_eq!(PROTOCOL_BUILD, 35);
+  fn history_windows_retain_all_earlier_contracts() {
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 5, 36));
+    assert_eq!(PROTOCOL_BUILD, 36);
     assert_eq!(
       SUPPORTED_PROTOCOL_VERSIONS,
       &[
@@ -2543,6 +2629,7 @@ mod tests {
         CONTRACT_V1_5_33,
         CONTRACT_V1_5_34,
         CONTRACT_V1_5_35,
+        CONTRACT_V1_5_36,
       ]
     );
   }
@@ -2559,27 +2646,42 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
         supports_pane_lifecycle(version),
         matches!(
           version,
-          CONTRACT_V1_5_32 | CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+          CONTRACT_V1_5_32
+            | CONTRACT_V1_5_33
+            | CONTRACT_V1_5_34
+            | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
         supports_pane_capture(version),
         matches!(
           version,
-          CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35
+          CONTRACT_V1_5_33 | CONTRACT_V1_5_34 | CONTRACT_V1_5_35 | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
         supports_pane_send(version),
-        matches!(version, CONTRACT_V1_5_34 | CONTRACT_V1_5_35)
+        matches!(
+          version,
+          CONTRACT_V1_5_34 | CONTRACT_V1_5_35 | CONTRACT_V1_5_36
+        )
       );
-      assert_eq!(supports_input_handoff(version), version == CONTRACT_V1_5_35);
+      assert_eq!(
+        supports_input_handoff(version),
+        matches!(version, CONTRACT_V1_5_35 | CONTRACT_V1_5_36)
+      );
+      assert_eq!(
+        supports_history_window(version),
+        version == CONTRACT_V1_5_36
+      );
     }
   }
 
@@ -2599,6 +2701,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2613,6 +2716,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2626,6 +2730,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2643,6 +2748,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2659,6 +2765,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
     }
@@ -2704,6 +2811,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2722,6 +2830,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         ) {
           64 * 1024
         } else {
@@ -2757,6 +2866,7 @@ mod tests {
       (CONTRACT_V1_5_33, true, true, true, true, true),
       (CONTRACT_V1_5_34, true, true, true, true, true),
       (CONTRACT_V1_5_35, true, true, true, true, true),
+      (CONTRACT_V1_5_36, true, true, true, true, true),
     ] {
       assert_eq!(supports_view_zoom(version), zoom);
       assert_eq!(supports_pane_resize(version), pane);
@@ -2787,6 +2897,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2809,6 +2920,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2829,6 +2941,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
       assert_eq!(
@@ -2850,6 +2963,7 @@ mod tests {
             | CONTRACT_V1_5_33
             | CONTRACT_V1_5_34
             | CONTRACT_V1_5_35
+            | CONTRACT_V1_5_36
         )
       );
     }

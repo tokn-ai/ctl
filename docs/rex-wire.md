@@ -6,7 +6,8 @@ latest shell state. The [ctmux 1.5.31 event stream](#event-subscriptions-in-ctmu
 delivers individual changes and starts with a snapshot of pending work.
 Both terminals stream the original bytes to a foreground viewer. See the
 [architecture comparison](rex-comparison.md) for how each server organizes
-sessions and panes.
+sessions and panes. The [PTY and history comparison](rex-pty.md) tests
+where each stream can resume and which rows survive a history cut.
 
 ## One progress change
 

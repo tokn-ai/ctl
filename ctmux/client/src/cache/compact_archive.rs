@@ -244,13 +244,12 @@ impl CacheStore {
       .map(|(directory, current)| -> io::Result<_> {
         Ok(ArchivePane {
           rows: archived_rows(&directory, &current)?,
+          history_gap: current.archive_history_gap(),
           terminal_id: current.identity.terminal_id,
           name: current.identity.name,
           size: Some(current.identity.terminal_size),
           cwd: None,
           reason: current.reason,
-          history_gap: current.history_gap
-            || (current.history_manifest.is_some() && !current.history_synced),
         })
       })
       .collect::<io::Result<Vec<_>>>()?;

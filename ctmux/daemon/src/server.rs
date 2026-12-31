@@ -68,6 +68,9 @@ const MAX_OUTPUT_FRAME_BYTES: usize = 64 * 1024;
 const SMALL_OUTPUT_INTERVAL: Duration = Duration::from_millis(16);
 const HISTORY_SNAPSHOT_IDLE_TTL: Duration = Duration::from_mins(2);
 const MAX_RECENT_HISTORY_BYTES: usize = 16 * 1024;
+// The checkpoint's JSON preview is uncompressed even on remote attachments.
+// Leave the bulk of a bounded window to the negotiated page encoding.
+const MAX_WINDOW_PREVIEW_BYTES: usize = 1024;
 const MAX_RECENT_HISTORY_LINES: usize = 64;
 const LOCAL_CONTROL_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 // A GUI retains an already-handshaken control stream while it waits for its
@@ -1021,23 +1024,41 @@ async fn handle_active_connection(
   .await
 }
 
+struct ValidatedOpening {
+  request: ClientMessage,
+  peer: crate::session::presence::AttachmentPeer,
+  history_rows: Option<u64>,
+}
+
 async fn read_opening_request(
   stream: &mut Stream,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   legacy_peer: crate::session::presence::AttachmentPeer,
-) -> Result<Option<(ClientMessage, crate::session::presence::AttachmentPeer)>, ConnectionError> {
+) -> Result<Option<ValidatedOpening>, ConnectionError> {
   let Some((opening, bytes)) = read_sized_frame::<_, ctmux_proto::OpeningRequest>(stream).await?
   else {
     return Ok(None);
   };
   let request = opening.request;
   traffic::record_received(&request, bytes);
+  let is_attachment = matches!(
+    request,
+    ClientMessage::AttachSession { .. } | ClientMessage::ResumeAttachment { .. }
+  );
+  if opening.history_rows.is_some_and(|rows| {
+    !is_attachment || !ctmux_proto::valid_history_window(protocol_version, rows)
+  }) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "invalid or unsupported attachment history window",
+    )
+    .await?;
+    return Ok(None);
+  }
   let peer = if let Some(identity) = opening.client_identity {
     if !ctmux_proto::supports_client_presence(protocol_version)
-      || !matches!(
-        request,
-        ClientMessage::AttachSession { .. } | ClientMessage::ResumeAttachment { .. }
-      )
+      || !is_attachment
       || !identity.validate()
     {
       send_error(
@@ -1053,7 +1074,11 @@ async fn read_opening_request(
     legacy_peer
   };
 
-  Ok(Some((request, peer)))
+  Ok(Some(ValidatedOpening {
+    request,
+    peer,
+    history_rows: opening.history_rows,
+  }))
 }
 
 async fn handle_request(
@@ -1064,8 +1089,11 @@ async fn handle_request(
   protocol_version: ctl_core::protocol::ProtocolVersion,
   legacy_peer: crate::session::presence::AttachmentPeer,
 ) -> Result<(), ConnectionError> {
-  let Some((request, peer)) =
-    read_opening_request(&mut stream, protocol_version, legacy_peer).await?
+  let Some(ValidatedOpening {
+    request,
+    peer,
+    history_rows,
+  }) = read_opening_request(&mut stream, protocol_version, legacy_peer).await?
   else {
     return Ok(());
   };
@@ -1100,6 +1128,7 @@ async fn handle_request(
       presentation_window_bytes,
     } => {
       let request = AttachParameters {
+        history_rows,
         protocol_version,
         peer,
         resume_from,
@@ -1123,6 +1152,7 @@ async fn handle_request(
       presentation_window_bytes,
     } => {
       let request = AttachParameters {
+        history_rows,
         protocol_version,
         peer,
         resume_from,
@@ -1903,6 +1933,7 @@ async fn handle_shell_state_request(
   reason = "each field is an independent attachment behavior negotiated by the protocol"
 )]
 struct AttachParameters {
+  history_rows: Option<u64>,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   peer: crate::session::presence::AttachmentPeer,
   resume_from: Option<u64>,
@@ -1955,6 +1986,14 @@ struct PreparedAttachment {
 }
 
 impl PreparedAttachment {
+  fn initial_shell_state(&self, state: ShellState, request: &AttachParameters) -> ShellState {
+    shell_state_for_attachment(
+      shell_state_for_contract(state, request.protocol_version),
+      request.request_command_line && self.attachment_leases.input.owned_by_client,
+      request.request_running_command && self.attachment_leases.input.owned_by_client,
+    )
+  }
+
   fn watch_input(&mut self, handoff: bool) -> watch::Receiver<()> {
     // A handoff can finish while the initial PTY snapshot is being built.
     // Subscribe before re-reading the lease to avoid a lost update.
@@ -2096,15 +2135,15 @@ async fn handle_attach(
   };
   let input_handoff = ctmux_proto::supports_input_handoff(request.protocol_version);
   let input_lease_updates = attachment.watch_input(input_handoff);
-  let initial_shell_state = shell_state_for_attachment(
-    shell_state_for_contract(snapshot.shell_state.clone(), request.protocol_version),
-    request.request_command_line && attachment.attachment_leases.input.owned_by_client,
-    request.request_running_command && attachment.attachment_leases.input.owned_by_client,
-  );
+  let initial_shell_state = attachment.initial_shell_state(snapshot.shell_state.clone(), &request);
   let checkpoint_geometry_revision = snapshot.checkpoint_geometry_revision;
   let sent_sequence = snapshot.journal.replay_from;
   let applied_sequence = snapshot.checkpoint.is_none().then_some(sent_sequence);
-  let pinned_history = pin_snapshot_history(&mut snapshot, request.protocol_version)?;
+  let pinned_history = pin_snapshot_history(
+    &mut snapshot,
+    request.protocol_version,
+    request.history_rows,
+  )?;
   let (reader, mut writer) = tokio::io::split(stream);
   if !send_initial_attachment(
     &mut writer,
@@ -2133,6 +2172,7 @@ async fn handle_attach(
     superseded: attachment.superseded,
   };
   let live_attachment = LiveAttachment {
+    history_rows: request.history_rows,
     events: attachment.events,
     shell_state_updates: attachment.shell_state_updates,
     view_updates: attachment.view_updates,
@@ -2250,6 +2290,7 @@ struct AttachmentIo<R, W> {
 }
 
 struct LiveAttachment {
+  history_rows: Option<u64>,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   events: broadcast::Receiver<SessionEvent>,
   shell_state_updates: watch::Receiver<ShellState>,
@@ -2306,9 +2347,11 @@ impl PinnedHistory {
     rows: &PhysicalHistory,
     scrollback_limit: u64,
     styled: bool,
+    history_rows: Option<u64>,
   ) -> Result<(Self, TerminalHistorySnapshot), ConnectionError> {
-    let encoded = rows.encoded(styled)?;
-    let data = Arc::clone(&encoded.data);
+    let full = rows.encoded(styled)?;
+    let (encoded, deferred_rows) = full.window(rows.len(), history_rows);
+    let data = encoded.data;
     let retained = &rows[encoded.first_row..];
     let bounded_lines;
     let lines = if encoded.first_row == 0 {
@@ -2317,15 +2360,21 @@ impl PinnedHistory {
       bounded_lines = ctmux_proto::normalize_history_rows(retained);
       &bounded_lines
     };
-    let truncated = history.truncated || encoded.first_row != 0;
+    let truncated = history.truncated || full.first_row != 0;
     let mut first_line = lines.len();
+    let preview_bytes = if history_rows.is_some() {
+      // A JSON array has one extra delimiter beyond each string and comma.
+      MAX_WINDOW_PREVIEW_BYTES - 1
+    } else {
+      MAX_RECENT_HISTORY_BYTES
+    };
     let mut recent_bytes = 0;
     while first_line > 0 && lines.len() - first_line < MAX_RECENT_HISTORY_LINES {
       let bytes = serde_json::to_vec(&lines[first_line - 1])
         .map_err(io::Error::other)?
         .len()
         + 1;
-      if recent_bytes + bytes > MAX_RECENT_HISTORY_BYTES {
+      if recent_bytes + bytes > preview_bytes {
         break;
       }
       recent_bytes += bytes;
@@ -2337,11 +2386,12 @@ impl PinnedHistory {
       generation: history.generation,
       revision: history.revision,
       total_rows: retained.len() as u64,
+      deferred_rows,
       total_bytes: data.len() as u64,
       total_lines: lines.len() as u64,
       first_line: first_line as u64,
       truncated,
-      content_hash: encoded.content_hash.clone(),
+      content_hash: encoded.content_hash,
       scrollback_limit,
       delta: None,
     };
@@ -2459,6 +2509,7 @@ impl PinnedHistory {
 fn pin_snapshot_history(
   snapshot: &mut AttachSnapshot,
   protocol_version: ctl_core::protocol::ProtocolVersion,
+  history_rows: Option<u64>,
 ) -> Result<Option<PinnedHistory>, ConnectionError> {
   project_checkpoint_for_contract(snapshot, protocol_version);
   if protocol_version == ctmux_proto::CONTRACT_V1_0_13 {
@@ -2475,6 +2526,7 @@ fn pin_snapshot_history(
     rows,
     snapshot.scrollback_limit,
     ctmux_proto::supports_styled_history(protocol_version),
+    history_rows,
   )?;
   snapshot.history = Some(recent);
   Ok(Some(pinned))
@@ -2942,16 +2994,12 @@ impl AttachmentControl for AttachmentDriver {
       ClientMessage::InputForLease { .. } if !ctmux_proto::supports_input_handoff(version) => {
         ControlEffect::invalid("revisioned input requires contract 1.5.35")
       }
-      ClientMessage::RequestCheckpoint | ClientMessage::HistoryRequest { .. }
+      ClientMessage::RequestCheckpoint { .. } | ClientMessage::HistoryRequest { .. }
         if version == ctmux_proto::CONTRACT_V1_0_13 =>
       {
         ControlEffect::invalid("paged history requires contract 1.1.14")
       }
-      ClientMessage::RequestCheckpoint => {
-        self.attachment.pending_checkpoint = true;
-        self.renew_liveness();
-        ControlEffect::Output
-      }
+      ClientMessage::RequestCheckpoint { history_rows } => self.request_checkpoint(history_rows),
       ClientMessage::HistoryDeltaRequest { .. } | ClientMessage::HistoryReceived { .. }
         if !supports_incremental_history(version) =>
       {
@@ -3015,6 +3063,18 @@ impl AttachmentControl for AttachmentDriver {
 }
 
 impl AttachmentDriver {
+  fn request_checkpoint(&mut self, history_rows: Option<u64>) -> ControlEffect {
+    if let Some(rows) = history_rows {
+      if !ctmux_proto::valid_history_window(self.attachment.protocol_version, rows) {
+        return ControlEffect::invalid("invalid or unsupported attachment history window");
+      }
+      self.attachment.history_rows = Some(rows);
+    }
+    self.attachment.pending_checkpoint = true;
+    self.renew_liveness();
+    ControlEffect::Output
+  }
+
   fn set_delivery_mode(&mut self, mode: ctmux_proto::DeliveryMode) -> ControlEffect {
     if !ctmux_proto::supports_state_delivery(self.attachment.protocol_version) {
       return ControlEffect::invalid("state delivery requires contract 1.4.27");
@@ -3377,7 +3437,11 @@ impl AttachmentDriver {
     mut snapshot: AttachSnapshot,
     reason: CheckpointReason,
   ) -> Result<bool, ConnectionError> {
-    let mut pinned_history = pin_snapshot_history(&mut snapshot, self.attachment.protocol_version)?;
+    let mut pinned_history = pin_snapshot_history(
+      &mut snapshot,
+      self.attachment.protocol_version,
+      self.attachment.history_rows,
+    )?;
     if let Some(history) = &mut pinned_history
       && let Some(previous) = &self.attachment.pinned_history
       && history.manifest.content_hash == previous.manifest.content_hash
@@ -4327,7 +4391,7 @@ mod tests {
     };
     for &version in ctmux_proto::SUPPORTED_PROTOCOL_VERSIONS {
       let mut snapshot = base.clone();
-      let pinned = pin_snapshot_history(&mut snapshot, version).unwrap();
+      let pinned = pin_snapshot_history(&mut snapshot, version, None).unwrap();
       if version == ctmux_proto::CONTRACT_V1_0_13 {
         assert!(pinned.is_none());
         assert_eq!(snapshot.history.as_ref().unwrap().lines, ["red"]);
@@ -4369,13 +4433,14 @@ mod tests {
     ] {
       let physical = PhysicalHistory::new(rows.clone());
       let original_history = history_fixture(&rows);
-      let (mut old, _) = PinnedHistory::new(&original_history, &physical, 10_000, true).unwrap();
+      let (mut old, _) =
+        PinnedHistory::new(&original_history, &physical, 10_000, true, None).unwrap();
       let mut new_history = original_history.clone();
       new_history.sequence += 1;
       new_history.generation += 1;
       new_history.revision += 1;
       new_history.truncated = true;
-      let (new, _) = PinnedHistory::new(&new_history, &physical, 250, true).unwrap();
+      let (new, _) = PinnedHistory::new(&new_history, &physical, 250, true, None).unwrap();
       assert!(Arc::ptr_eq(&old.data, &new.data));
       assert_eq!(old.manifest.content_hash, new.manifest.content_hash);
       assert_ne!(old.manifest.snapshot_id, new.manifest.snapshot_id);
@@ -4404,6 +4469,56 @@ mod tests {
   }
 
   #[test]
+  fn bounded_history_reuses_verified_rows_between_two_moving_edges() {
+    let rows: Vec<_> = (0..10_020)
+      .map(|index| TerminalHistoryRow {
+        text: format!("{index:060}"),
+        wrapped: false,
+        styles: vec![],
+      })
+      .collect();
+    let initial = PhysicalHistory::new(rows[..10_000].to_vec());
+    let (mut short, recent) =
+      PinnedHistory::new(&history_fixture(&initial), &initial, 10_000, true, Some(64)).unwrap();
+    assert_eq!(
+      (short.manifest.total_rows, short.manifest.deferred_rows),
+      (64, 9_936)
+    );
+    assert_eq!(recent.lines.len(), 16);
+    assert_eq!(short.manifest.first_line, 48);
+    assert_eq!(recent.lines[0], rows[9_984].text);
+    assert!(serde_json::to_vec(&recent.lines).unwrap().len() <= MAX_WINDOW_PREVIEW_BYTES);
+    assert!(!short.manifest.truncated && !recent.truncated);
+    let id = short.manifest.snapshot_id.clone();
+    let hash = short.manifest.content_hash.clone();
+    let baseline = short.acknowledge(&id, &hash).unwrap();
+    assert!(short.complete());
+
+    for shift in [0, 20] {
+      let moved = PhysicalHistory::new(rows[shift..shift + 10_000].to_vec());
+      let mut history = history_fixture(&moved);
+      history.truncated = shift != 0;
+      let (mut grown, _) = PinnedHistory::new(&history, &moved, 10_000, true, Some(256)).unwrap();
+      grown.offer_delta(&baseline);
+      let delta = grown.manifest.delta.as_ref().unwrap();
+      assert_eq!(grown.manifest.deferred_rows, 9_744);
+      assert_eq!(grown.manifest.truncated, shift != 0);
+      assert_eq!(delta.copies.len(), 1);
+      assert_eq!(delta.copies[0].bytes, short.manifest.total_bytes);
+      let row_bytes = short.data.len() / 64;
+      assert_eq!(
+        delta.copies[0].target_offset,
+        ((192 - shift) * row_bytes) as u64
+      );
+      assert_eq!(delta.literal_bytes, (192 * row_bytes) as u64);
+      let mut reconstructed = grown.delta_literals.clone();
+      let start = usize::try_from(delta.copies[0].target_offset).unwrap();
+      reconstructed.splice(start..start, short.data.iter().copied());
+      assert_eq!(&reconstructed, grown.data.as_ref());
+    }
+  }
+
+  #[test]
   fn delta_pages_wait_for_acknowledgement_and_allow_full_fallback() {
     let row = |text: String| TerminalHistoryRow {
       text,
@@ -4413,7 +4528,7 @@ mod tests {
     let mut rows = vec![row("baseline ".repeat(128))];
     let physical = PhysicalHistory::new(rows.clone());
     let (mut old, _) =
-      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true, None).unwrap();
     let old_id = old.manifest.snapshot_id.clone();
     let old_hash = old.manifest.content_hash.clone();
     assert!(old.acknowledge(&old_id, "stale hash").is_none());
@@ -4425,7 +4540,7 @@ mod tests {
     rows.push(row("appended".into()));
     let physical = PhysicalHistory::new(rows.clone());
     let (mut new, _) =
-      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true, None).unwrap();
     new.offer_delta(&baseline);
     let mut request = HistoryRequest {
       snapshot_id: new.manifest.snapshot_id.clone(),
@@ -4497,7 +4612,7 @@ mod tests {
     let history = history_fixture(&rows);
     for &version in &ctmux_proto::SUPPORTED_PROTOCOL_VERSIONS[1..] {
       let styled = ctmux_proto::supports_styled_history(version);
-      let (pinned, recent) = PinnedHistory::new(&history, &physical, 10_000, styled).unwrap();
+      let (pinned, recent) = PinnedHistory::new(&history, &physical, 10_000, styled, None).unwrap();
       assert_eq!(pinned.manifest.total_bytes, pinned.data.len() as u64);
       assert!(pinned.data.len() <= limit);
       let decoded: Vec<TerminalHistoryRow> = pinned
@@ -4545,7 +4660,7 @@ mod tests {
     ];
     let physical = PhysicalHistory::new(rows.clone());
     let (mut pinned, recent) =
-      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true, None).unwrap();
     assert_eq!(pinned.manifest.total_rows, 3);
     assert_eq!(pinned.manifest.total_lines, 1);
     assert!(
@@ -4609,7 +4724,7 @@ mod tests {
       .collect();
     let physical = PhysicalHistory::new(rows.clone());
     let (mut pinned, recent) =
-      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true, None).unwrap();
     assert_eq!(recent.lines.len(), MAX_RECENT_HISTORY_LINES);
     assert_eq!(pinned.manifest.first_line, 36);
     let mut request = HistoryRequest {
@@ -4660,7 +4775,7 @@ mod tests {
     }];
     let physical = PhysicalHistory::new(rows.clone());
     let (mut pinned, _) =
-      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true, None).unwrap();
     let request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
       baseline_hash: None,

@@ -226,14 +226,18 @@ Desktop extension reports stay in their desktop client.
 ## Scrollback and copy mode
 
 The bottom status row shows the focused pane's connection and retained history:
-`connected | history 1,240 lines`, with `(syncing)` or `(incomplete)` when needed.
+`connected | history 1,240 lines`, with `(syncing)`, `(limited)` or `(incomplete)` when needed.
 The live count covers retained physical scrollback rows and excludes the current
 screen. In copy mode, `history 201–240 / 1,264` identifies the rows currently
 visible in the frozen snapshot, which also includes its captured screen. Soft
 wraps count as separate physical rows. The count describes the retained window;
 the remote does not keep unlimited history. The row stays outside the PTY grid
-and scrollback. Copy mode keeps its frozen history and selection while connection
-status updates; reopening copy mode picks up newly synchronized history.
+and scrollback. Copy mode keeps its selection and captured screen fixed.
+With [ctmux 1.5.36](../../docs/ctmux-protocol.md#on-demand-scrollback-in-1536)
+each viewer initially fetches two screens or 64 rows, whichever is larger.
+Approaching the oldest loaded rows requests more. Search requests the full
+retained window. A resize, clear or reconnect can break the link to a frozen
+snapshot. Reopen copy mode to see the new snapshot in that case.
 When authentication or configuration requires user action, automatic retries
 stop. The pane shows `disconnected` and retains the error with `automatic retries
 stopped`, including after temporary local action notices expire.
@@ -255,9 +259,10 @@ Press **Ctrl+B [** to inspect a frozen snapshot of the active pane's visible
 screen and its retained scrollback. The snapshot stays inside that pane; other
 panes remain visible and continue updating. Each pane keeps its own copy mode,
 so prefix commands can change focus without discarding a selection.
-It includes history supplied by the daemon on attachment/reconnection, plus up
-to 2,000 locally retained scrollback rows since the last checkpoint. Copy mode
-also works in a read-only attachment. If local retention evicts rows, the older
+It includes the requested daemon history and locally scrolled rows up to
+the negotiated terminal limit. If you start copying while a page is in
+flight, the TUI freezes the live rows and adds verified rows above them.
+The selection stays on the same text. Copy mode also works in a read-only attachment. If local retention evicts rows, the older
 checkpoint prefix is dropped too, keeping the displayed history contiguous.
 
 Copy mode preserves terminal foreground and background colors and text

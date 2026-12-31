@@ -96,7 +96,7 @@ describe("terminal statistics status", () => {
     const id = Symbol();
     const source = { session, phase: "attached" as const, attachment_id: "connection", history_bytes: () => 1024 };
     store.update(id, source);
-    store.received({ event_type: "output", attachment_id: "connection", event_id: "1",
+    store.received({ event_type: "advance", kind: "raw", attachment_id: "connection", event_id: "1",
       sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
     store.sample(id, { event_type: "attachment_statistics", attachment_id: "connection", uploaded_bytes: "100", downloaded_bytes: "200",
       round_trip_ms: 12, event_lag_ms: 30, pending_events: 1, history_session_id: "session", history_retained_bytes: "2048" });

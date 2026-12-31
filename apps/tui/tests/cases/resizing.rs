@@ -613,10 +613,14 @@ async fn divider_result(
         .await
         .ok_or("divider owner stopped before acknowledgement")?
       {
-        AttachmentEvent::Checkpoint { checkpoint, .. } => {
+        AttachmentEvent::Replace { checkpoint, .. } => {
           control.acknowledge_checkpoint(checkpoint.sequence).await?;
         }
-        AttachmentEvent::Output { sequence_end, .. } => {
+        AttachmentEvent::Advance {
+          kind: ctmux_client::AdvanceKind::Raw,
+          sequence_end,
+          ..
+        } => {
           control.acknowledge_output(sequence_end).await?;
         }
         AttachmentEvent::PtyGeometryChanged {
@@ -653,6 +657,7 @@ async fn layout_owner(daemon: &TestDaemon, session: &str) -> Result<LayoutOwner>
       version: "test".into(),
     },
     AttachRequest {
+      history_rows: None,
       session: session.into(),
       resume_from: None,
       terminal_size: canvas(),

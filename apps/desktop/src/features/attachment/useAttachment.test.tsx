@@ -6,9 +6,9 @@ import { useRef, useState, type ReactNode } from "react";
 import type { Terminal as HeadlessTerminal } from "@xterm/headless";
 import type {
   AttachmentEvent,
-  CheckpointEvent,
+  ReplaceEvent,
   HiddenActivityEvent,
-  HistorySyncedEvent,
+  HistoryReadyEvent,
   OpenAttachmentRequest,
   SessionSummary,
   SessionView,
@@ -53,6 +53,7 @@ vi.mock("@xterm/xterm", async () => {
         return {
           get options() { return terminal.options; },
           get buffer() { return terminal.buffer; },
+          get modes() { return terminal.modes; },
           get parser() { return terminal.parser; },
           onTitleChange: terminal.onTitleChange,
           get cols() { return terminal.cols; },
@@ -130,9 +131,9 @@ const pane_renderers: XtermRenderer[] = [];
 let container: HTMLElement;
 let channels: Map<string, (event: AttachmentEvent) => void>;
 
-function checkpoint(attachment_id: string, text: string, sequence = "0"): CheckpointEvent {
+function checkpoint(attachment_id: string, text: string, sequence = "0"): ReplaceEvent {
   return {
-    event_type: "checkpoint",
+    event_type: "replace",
     attachment_id,
     event_id: `checkpoint-${attachment_id}-${sequence}`,
     checkpoint: {
@@ -157,19 +158,18 @@ function checkpoint(attachment_id: string, text: string, sequence = "0"): Checkp
   };
 }
 
-function syncedHistory(initial: CheckpointEvent): HistorySyncedEvent {
+function syncedHistory(initial: ReplaceEvent): HistoryReadyEvent {
   return {
-    event_type: "history_synced", attachment_id: initial.attachment_id,
-    snapshot_id: "snapshot", checkpoint: initial.checkpoint,
-    history: { ...initial.history, lines: ["older history"] },
-    rows: [{ text: "older history", wrapped: false }], scrollback_limit: "10000", history_gap: false,
+    event_type: "history_ready", attachment_id: initial.attachment_id,
+    snapshot_id: initial.history_manifest?.snapshot_id ?? "snapshot",
+    rows: [{ text: "older history", wrapped: false }],
   };
 }
 
-function withHistoryManifest(initial: CheckpointEvent): CheckpointEvent {
+function withHistoryManifest(initial: ReplaceEvent): ReplaceEvent {
   return { ...initial, history_manifest: {
     snapshot_id: "snapshot", sequence: initial.checkpoint.sequence, generation: "0", revision: "0",
-    total_rows: "1", total_bytes: "1", total_lines: "1", first_line: "0", truncated: false,
+    total_rows: "1", deferred_rows: "0", total_bytes: "1", total_lines: "1", first_line: "0", truncated: false,
     content_hash: "synthetic", scrollback_limit: "10000",
   } };
 }
@@ -201,7 +201,7 @@ async function emit(event: AttachmentEvent) {
 function output(attachment_id: string, sequence_start: number, text: string): AttachmentEvent {
   const sequence_end = sequence_start + text.length;
   return {
-    event_type: "output",
+    event_type: "advance", kind: "raw",
     attachment_id,
     event_id: `output-${attachment_id}-${sequence_start}-${sequence_end}`,
     sequence_start: String(sequence_start),
@@ -409,8 +409,97 @@ describe("terminal input delivery", () => {
   });
 });
 
+describe("on-demand scrollback", () => {
+  function page(id: string, depth: number) {
+    const event = withHistoryManifest(checkpoint(id, "live"));
+    const lines = Array.from({ length: depth }, (_, index) => "row " + (10_000 - depth + index));
+    event.history.lines = lines.slice(-64);
+    Object.assign(event.history_manifest!, {
+      snapshot_id: String(depth), total_rows: String(depth), deferred_rows: String(10_000 - depth),
+      total_lines: String(depth), first_line: String(depth - 64),
+    });
+    return { event, ready: { ...syncedHistory(event), rows: lines.map((text) => ({ text, wrapped: false })) } };
+  }
+
+  it("fetches only near the top, preserves the reviewed row and catches up to live output", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const id = result.current.state.attachment_id!;
+    const firstPage = page(id, 64);
+    await emit(firstPage.event);
+    await emit(firstPage.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(result.current.state).toMatchObject({ history_gap: false, history_limited: false });
+    const initial = visibleTerminal().terminal;
+    initial.scrollLines(-10);
+    expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
+    initial.scrollToLine(23);
+    initial.scrollToLine(21);
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledExactlyOnceWith({ attachment_id: id, history_rows: 256 });
+    const secondPage = page(id, 256);
+    await emit(secondPage.event);
+    await emit(firstPage.ready);
+    expect(visibleTerminal().terminal).toBe(initial);
+    expect(result.current.state.history_loading).toBe(true);
+    await emit(output(id, 0, "\r\n".repeat(size.rows) + "current"));
+    await emit(secondPage.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    const expanded = visibleTerminal().terminal;
+    const buffer = expanded.buffer.normal;
+    expect(line(expanded, buffer.viewportY)).toBe("row 9957");
+    expect(line(expanded, buffer.baseY + size.rows - 1)).toBe("current");
+    expect(buffer.baseY).toBe(257);
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
+    expect(renderer.historyDepth()).toBe(256);
+  });
+
+  it("reopens at the requested depth if the connection closes before its checkpoint", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const id = result.current.state.attachment_id!;
+    const firstPage = page(id, 64);
+    await emit(firstPage.event);
+    await emit(firstPage.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+
+    let fail!: (reason: Error) => void;
+    api.requestAttachmentCheckpoint.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    visibleTerminal().terminal.scrollToLine(0);
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledExactlyOnceWith({ attachment_id: id, history_rows: 256 });
+    await act(async () => { await result.current.reconnect(); });
+    expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({ history_rows: 256, resume_from: null });
+    const next = result.current.state.attachment_id!;
+    expect(next).not.toBe(id);
+    await act(async () => fail(new Error("old connection closed")));
+    expect(renderer.historyDepth()).toBe(256);
+
+    const expanded = page(next, 256);
+    await emit(expanded.event);
+    await emit(expanded.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(256);
+    expect(renderer.resumeSequence()).toBe("0");
+    visibleTerminal().terminal.scrollToLine(0);
+    expect(api.requestAttachmentCheckpoint).toHaveBeenLastCalledWith({ attachment_id: next, history_rows: 1024 });
+  });
+
+  it("does not grow history for a wheel action handled by a full-screen program", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const id = result.current.state.attachment_id!;
+    const initial = withHistoryManifest(checkpoint(id, "\x1b[?1049h\x1b[?1000happ"));
+    initial.history_manifest!.deferred_rows = "100";
+    await emit(initial);
+    await emit(syncedHistory(initial));
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(visibleTerminal().terminal.buffer.active.type).toBe("alternate");
+    fireEvent.wheel(visibleTerminal().container, { deltaY: -120 });
+    expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
+  });
+});
+
 describe("live output observation", () => {
-  it.each(["output", "screen_delta"] as const)("keeps hidden progress separate from the %s renderer cursor until catch-up", async (kind) => {
+  it.each(["raw", "repaint"] as const)("keeps hidden progress separate from the %s renderer cursor until catch-up", async (kind) => {
     const observe = vi.fn<(update: PaneUpdate) => void>();
     const { result, rerender } = renderHook((hidden) =>
       useAttachment(renderer, false, observe, undefined, hidden ? "state" : "stream"), { initialProps: true });
@@ -418,7 +507,7 @@ describe("live output observation", () => {
     const attachment_id = result.current.state.attachment_id!;
     await emit(checkpoint(attachment_id, "start", "0"));
     const text = "\r\x1b[2Kprogress 42";
-    const sequence_end = String(kind === "screen_delta" ? 120 : text.length);
+    const sequence_end = String(kind === "repaint" ? 120 : text.length);
     const activity: HiddenActivityEvent = { event_type: "hidden_activity", attachment_id, sequence_end, region: null, lines: [] };
     const write = renderer.write.bind(renderer);
     let finish!: () => void;
@@ -614,7 +703,7 @@ describe("live output observation", () => {
       await blocked;
       await write(...args);
     });
-    await act(async () => { channels.get(attachment_id)!({ event_type: "screen_delta", attachment_id,
+    await act(async () => { channels.get(attachment_id)!({ event_type: "advance", kind: "repaint", attachment_id,
       event_id: "delta", sequence_start: "0", sequence_end: "150", data_base64: btoa("\r\x1b[2Kprogress 42") }); });
     expect(parser).toHaveBeenCalledOnce();
     expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
@@ -718,7 +807,7 @@ describe("live output observation", () => {
 
   it("skips queued raw replay and history while reporting new output past the attach head", async () => {
     const original_open = api.openAttachment.getMockImplementation()!;
-    let initial!: CheckpointEvent;
+    let initial!: ReplaceEvent;
     api.openAttachment.mockImplementationOnce(async (request: OpenAttachmentRequest, on_event: (event: AttachmentEvent) => void) => {
       const response = await original_open(request, on_event);
       const { attached } = response;
@@ -858,7 +947,7 @@ it("records primary and secondary pane receipt and statistics while rendering ac
     await act(async () => { channels.get(primary_id)!(checkpoint(primary_id, "first")); });
     await waitFor(() => expect(api.acknowledgeAttachmentEvent).toHaveBeenCalled());
     act(() => {
-      channels.get(primary_id)!({ event_type: "output", attachment_id: primary_id, event_id: "queued", sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
+      channels.get(primary_id)!({ event_type: "advance", kind: "raw", attachment_id: primary_id, event_id: "queued", sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
       channels.get(secondary_id)!({ event_type: "lease_status", attachment_id: secondary_id, lease: "input", status: { held: true, owned_by_client: true } });
       channels.get(primary_id)!({ event_type: "session_observed", attachment_id: primary_id, last_seen_at_ms: Date.now() });
       for (const attachment_id of [primary_id, secondary_id]) channels.get(attachment_id)!({
@@ -1514,7 +1603,7 @@ describe("background history presentation", () => {
     const turn = (index: number) => `\x1b[36mTurn\x1b[0m ${index}`;
     const region = size.rows - 3;
     let sequence = 0;
-    async function preview(id: string, count: number, recent: number): Promise<HistorySyncedEvent> {
+    async function preview(id: string, count: number, recent: number): Promise<HistoryReadyEvent> {
       const lines = Array.from({ length: count }, (_, i) => `Turn ${i}`);
       const screen = Array.from({ length: region }, (_, i) => turn(count + i)).join("\r\n") + `\x1b[${size.rows};1HAsk Codex`;
       const event = withHistoryManifest(checkpoint(attachment_id, screen, String(sequence)));
@@ -1528,7 +1617,7 @@ describe("background history presentation", () => {
       await emit(event);
       expect(result.current.state.history_loading).toBe(true);
       return {
-        ...syncedHistory(event), snapshot_id: id, history: { ...event.history, lines },
+        ...syncedHistory(event), snapshot_id: id,
         rows: lines.map((text) => ({ text, wrapped: false, styles: [
           { start: 0, length: 4, style: { foreground: { kind: "indexed", index: 6 } } },
         ] })),
@@ -1544,7 +1633,7 @@ describe("background history presentation", () => {
         .toEqual(Array.from({ length: count + region }, (_, i) => `Turn ${i}`));
       expect(buffer.getLine(count + size.rows - 1)?.translateToString(true)).toBe("Ask Codex");
     }
-    async function finish(synced: HistorySyncedEvent) {
+    async function finish(synced: HistoryReadyEvent) {
       await emit(synced);
       await waitFor(() => expect(result.current.state)
         .toMatchObject({ phase: "attached", history_loading: false, history_gap: false }));
@@ -1589,13 +1678,13 @@ describe("background history presentation", () => {
     initial.history_gap = source_gap;
     await emit(initial);
     expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
-    await emit({ ...syncedHistory(initial), history_gap: source_gap });
+    await emit(syncedHistory(initial));
     await act(async () => { finish(true); });
     expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
     expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
   });
 
-  it.each(["seed only", "manifest", "completed history"])("classifies truncation from %s in an idle shell", async (source) => {
+  it.each(["seed only", "manifest"])("classifies truncation from %s in an idle shell", async (source) => {
     let finish!: (applied: boolean) => void;
     vi.spyOn(renderer, "syncHistory").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const { result } = renderHook(() => useAttachment(renderer));
@@ -1607,7 +1696,6 @@ describe("background history presentation", () => {
     await emit(initial);
     expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
     const completed = syncedHistory(initial);
-    completed.history.truncated = source === "completed history";
     await emit(completed);
     await act(async () => { finish(true); });
     expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: source !== "seed only" });
@@ -1743,7 +1831,7 @@ describe("background history presentation", () => {
 
   // With the renderer mocked there is no xterm tick to wait for. Avoid
   // testing-library's real-time waitFor inside the recovery test clock.
-  async function emitMockCheckpoint(event: CheckpointEvent) {
+  async function emitMockCheckpoint(event: ReplaceEvent) {
     await act(async () => channels.get(event.attachment_id)!(event));
     expect(api.acknowledgeAttachmentEvent).toHaveBeenLastCalledWith({
       attachment_id: event.attachment_id, event_id: event.event_id,
@@ -1899,7 +1987,7 @@ describe("background history presentation", () => {
     initial.history_manifest!.first_line = "1";
     initial.history_gap = true;
     await emit(initial);
-    await emit({ ...syncedHistory(initial), history_gap: true });
+    await emit(syncedHistory(initial));
     await emit({ event_type: "session_ended", attachment_id: initial.attachment_id, session_id: first.session_id, exit_code: 0 });
     await emit({ event_type: "attachment_exited", attachment_id: initial.attachment_id, reason: "session_ended", next_sequence: "0", received_sequence: "0", exit_code: 0 });
     expect(result.current.state).toMatchObject({ phase: "ended", history_loading: true, history_gap: false });
@@ -1962,10 +2050,10 @@ describe("background history presentation", () => {
     await act(async () => { await result.current.connect(first, { terminal_id: first.terminal_id }); });
     const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live"));
     await emit(initial);
-    await emit({ event_type: "output", attachment_id: initial.attachment_id, event_id: "live-6", sequence_start: "0", sequence_end: "6", data_base64: btoa(" newer") });
+    await emit({ event_type: "advance", kind: "raw", attachment_id: initial.attachment_id, event_id: "live-6", sequence_start: "0", sequence_end: "6", data_base64: btoa(" newer") });
     const acknowledgements = api.acknowledgeAttachmentEvent.mock.calls.length;
     await emit(syncedHistory(initial));
-    await emit({ event_type: "output", attachment_id: initial.attachment_id, event_id: "live-7", sequence_start: "6", sequence_end: "7", data_base64: btoa("!") });
+    await emit({ event_type: "advance", kind: "raw", attachment_id: initial.attachment_id, event_id: "live-7", sequence_start: "6", sequence_end: "7", data_base64: btoa("!") });
     expect(result.current.state.has_applied_content).toBe(true);
     expect(renderer.resumeSequence()).toBe("7");
     expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledTimes(acknowledgements + 1);
@@ -1986,7 +2074,7 @@ describe("background history presentation", () => {
     await emit(initial);
     await emit(syncedHistory(initial));
     expect(syncing).toHaveBeenCalledOnce();
-    await emit({ event_type: "output", attachment_id: initial.attachment_id, event_id: "live-1", sequence_start: "0", sequence_end: "1", data_base64: btoa("!") });
+    await emit({ event_type: "advance", kind: "raw", attachment_id: initial.attachment_id, event_id: "live-1", sequence_start: "0", sequence_end: "1", data_base64: btoa("!") });
     expect(renderer.resumeSequence()).toBe("1");
     expect(api.acknowledgeAttachmentEvent).toHaveBeenLastCalledWith({ attachment_id: initial.attachment_id, event_id: "live-1" });
     cancel.mockClear();
@@ -3025,7 +3113,7 @@ describe("opened session cache", () => {
     expect(result.current.state.history_loading).toBe(false);
     expect(visibleTerminal() === saved).toBe(true);
     expect(saved.dispose).not.toHaveBeenCalled();
-    await emit({ event_type: "output", attachment_id: result.current.state.attachment_id!, event_id: "resumed-output", sequence_start: sequence, sequence_end: "10", data_base64: btoa(" and new output") });
+    await emit(output(result.current.state.attachment_id!, Number(sequence), " and new output"));
     expect(line(saved.terminal, 0)).toBe("previous history");
     expect(line(saved.terminal, saved.terminal.buffer.active.baseY)).toBe("old screen and new output");
   });
@@ -3041,7 +3129,7 @@ describe("opened session cache", () => {
     await emit({ event_type: "attachment_exited", attachment_id: initial.attachment_id, reason: "connection_closed", exit_code: null, next_sequence: "5", received_sequence: "5" });
     await waitFor(() => expect(api.openAttachment).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(result.current.state.phase).toBe("attached"));
-    await emit({ event_type: "output", attachment_id: result.current.state.attachment_id!, event_id: "tui-resumed", sequence_start: "5", sequence_end: "10", data_base64: btoa("\u001b[10;20Hnew") });
+    await emit(output(result.current.state.attachment_id!, 5, "\u001b[10;20Hnew"));
     expect(visibleTerminal() === saved).toBe(true);
     expect(saved.terminal.buffer.active.type).toBe("alternate");
     expect(line(saved.terminal)).toBe("screen header");
@@ -3079,7 +3167,7 @@ describe("opened session cache", () => {
       const attachment_id = response.attached.attachment_id;
       if (args[0].resume_from !== null) {
         if (change === "lost cache") renderer.retainSessions(new Set());
-        args[1]({ event_type: "output", attachment_id, event_id: "rejected-delta", sequence_start: "5", sequence_end: "8", data_base64: btoa("wrong delta") });
+        args[1]({ event_type: "advance", kind: "raw", attachment_id, event_id: "rejected-delta", sequence_start: "5", sequence_end: "8", data_base64: btoa("wrong delta") });
       } else args[1](checkpoint(attachment_id, "authoritative screen", "9"));
       return response;
     });
@@ -3194,7 +3282,7 @@ describe("opened session cache", () => {
     expect(result.current.state.has_applied_content).toBe(true);
     expect(renderer.resumeSequence()).toBe("0");
     await emit({
-      event_type: "output",
+      event_type: "advance", kind: "raw",
       attachment_id: result.current.state.attachment_id!,
       event_id: "missed-output",
       sequence_start: "0",
@@ -3210,7 +3298,7 @@ describe("opened session cache", () => {
     await emit(checkpoint(result.current.state.attachment_id!, "amount: "));
     const saved = visibleTerminal();
     await emit({
-      event_type: "output",
+      event_type: "advance", kind: "raw",
       attachment_id: result.current.state.attachment_id!,
       event_id: "partial-utf8",
       sequence_start: "0",
@@ -3221,7 +3309,7 @@ describe("opened session cache", () => {
     await act(async () => { await result.current.connect(first, { terminal_id: first.terminal_id }); });
     expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBe("2");
     await emit({
-      event_type: "output",
+      event_type: "advance", kind: "raw",
       attachment_id: result.current.state.attachment_id!,
       event_id: "remaining-utf8",
       sequence_start: "2",
@@ -3244,7 +3332,7 @@ describe("opened session cache", () => {
     const old_attachment = result.current.state.attachment_id!;
     await act(async () => {
       channels.get(old_attachment)!({
-        event_type: "output",
+        event_type: "advance", kind: "raw",
         attachment_id: old_attachment,
         event_id: "in-flight",
         sequence_start: "0",
@@ -3371,7 +3459,7 @@ describe("durable terminal previews", () => {
     expect(line(offline, 2300)).toBe("live prompt");
     offline.scrollLines(-20);
     await emit({
-      ...syncedHistory(initial), history: { ...initial.history, lines: saved_lines },
+      ...syncedHistory(initial),
       rows: saved_lines.map((text) => ({ text, wrapped: false })),
     });
     await waitFor(() => expect(result.current.state.history_loading).toBe(false));
@@ -3431,7 +3519,7 @@ describe("durable terminal previews", () => {
     expect(line(visibleTerminal().terminal, 2300)).toBe("live prompt!");
     const verified = ["verified row", ...saved_lines.slice(1)];
     await emit({
-      ...syncedHistory(initial), history: { ...initial.history, lines: verified },
+      ...syncedHistory(initial),
       rows: verified.map((text) => ({ text, wrapped: false })),
     });
     await waitFor(() => expect(result.current.state.history_loading).toBe(false));
@@ -4067,16 +4155,16 @@ describe("opened session channels", () => {
     await waitFor(() => expect(attachments.states.find((state) => state.session?.session_id === "promoted")?.phase).toBe("attached"));
     expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBe("5");
     expect(visibleTerminal() === foreground).toBe(true);
-    await emit({ event_type: "output", attachment_id: "attachment-2", event_id: "moved-background", sequence_start: "5", sequence_end: "10", data_base64: btoa(" moved") });
+    await emit(output("attachment-2", 5, " moved"));
     const open_keys = new Set([sessionKey(first), sessionKey(second)]);
     act(() => { attachments.retainSessions(open_keys); renderer.retainSessions(open_keys); });
     await act(async () => { await attachments.connect(first); });
     expect(visibleTerminal() === original).toBe(true);
     expect(line(original.terminal)).toBe("first screen moved");
     await act(async () => { await attachments.connect(second); await attachments.connect(first); });
-    await emit({ event_type: "output", attachment_id: "attachment-2", event_id: "moved-visible", sequence_start: "10", sequence_end: "15", data_base64: btoa(" live") });
+    await emit(output("attachment-2", 11, " live"));
     expect(line(visibleTerminal().terminal)).toBe("first screen moved live");
-    expect(renderer.resumeSequence()).toBe("15");
+    expect(renderer.resumeSequence()).toBe("16");
     expect(original.dispose).not.toHaveBeenCalled();
     expect(line(foreground.terminal)).toBe("second screen");
     expect(api.openAttachment).toHaveBeenCalledTimes(3);
@@ -4105,7 +4193,7 @@ describe("opened session channels", () => {
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({ session: first.terminal_id, resume_from: "5" });
     expect(visibleTerminal()).toBe(foreground);
     expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-2", mode: "state" });
-    await emit({ event_type: "output", attachment_id: "attachment-2", event_id: "background-resumed", sequence_start: "5", sequence_end: "10", data_base64: btoa(" new output") });
+    await emit(output("attachment-2", 5, " new output"));
     expect(line(foreground.terminal)).toBe("visible second");
     await act(async () => { await attachments.connect(first); });
     expect(visibleTerminal() === background).toBe(true);
@@ -4130,13 +4218,13 @@ describe("opened session channels", () => {
     await waitFor(() => expect(attachments.state.phase).toBe("attached"));
     await emit(checkpoint("attachment-1", "second"));
     expect(api.setAttachmentDeliveryMode).toHaveBeenCalledExactlyOnceWith({ attachment_id: "attachment-0", mode: "state" });
-    await emit({ event_type: "output", attachment_id: "attachment-0", event_id: "background-output", sequence_start: "0", sequence_end: "8", data_base64: btoa(" background") });
+    await emit(output("attachment-0", 0, " background"));
     expect(line(visibleTerminal().terminal)).toBe("second");
     await act(async () => { await attachments.connect(first); });
     expect(line(visibleTerminal().terminal)).toBe("first background");
     expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-0", mode: "stream" });
     expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-1", mode: "state" });
-    expect(renderer.resumeSequence()).toBe("8");
+    expect(renderer.resumeSequence()).toBe("11");
     expect(api.openAttachment).toHaveBeenCalledTimes(2);
     expect(api.detachAttachment).not.toHaveBeenCalled();
     await act(async () => { attachments.handleInput(new TextEncoder().encode("pwd\r")); });

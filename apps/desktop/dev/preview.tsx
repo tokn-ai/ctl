@@ -11,7 +11,7 @@ import type {
   AttachmentResizeRequest,
   AttachmentViewZoomRequest,
   BundleChannel,
-  CheckpointEvent,
+  ReplaceEvent,
   ConnectionTarget,
   ComponentBundleSelection,
   ComponentBundlePhase,
@@ -251,7 +251,7 @@ function emitOutput(attachment_id: string, text: string): void {
   attachment.sequence += bytes.length;
   attachment.downloaded_bytes += bytes.length + 64;
   attachment.channel.onmessage({
-    event_type: "output",
+    event_type: "advance", kind: "raw",
     attachment_id,
     event_id: `${attachment_id}:${attachment.sequence}`,
     sequence_start: String(start),
@@ -270,8 +270,8 @@ function emitSplitCheckpoint(
   const retained_bytes = String(new TextEncoder().encode(lines.join("\n")).length);
   const snapshot_id = `sample-history-${attachment_id}`;
   const scrollback_limit = "10000";
-  const checkpoint_event: CheckpointEvent = {
-    event_type: "checkpoint", attachment_id, event_id: `sample-checkpoint-${attachment_id}`,
+  const checkpoint_event: ReplaceEvent = {
+    event_type: "replace", attachment_id, event_id: `sample-checkpoint-${attachment_id}`,
     checkpoint: {
       format: "vt", format_version: 1, terminal_size, sequence: "0",
       payload_base64: encodeOutput(new TextEncoder().encode(output)), input_prefix_base64: "",
@@ -284,14 +284,12 @@ function emitSplitCheckpoint(
   };
   if (find_content) checkpoint_event.history_manifest = {
     snapshot_id, sequence: "0", generation: "0", revision: "0",
-    total_rows: String(lines.length), total_bytes: retained_bytes, total_lines: String(lines.length),
+    total_rows: String(lines.length), deferred_rows: "0", total_bytes: retained_bytes, total_lines: String(lines.length),
     first_line: "0", truncated: false, content_hash: "sample-history", scrollback_limit,
   };
   on_event.onmessage(checkpoint_event);
   if (find_content) on_event.onmessage({
-    event_type: "history_synced", attachment_id, snapshot_id, scrollback_limit,
-    checkpoint: checkpoint_event.checkpoint, history: { ...checkpoint_event.history, lines },
-    rows: find_content.rows, history_gap: false,
+    event_type: "history_ready", attachment_id, snapshot_id, rows: find_content.rows,
   });
 }
 

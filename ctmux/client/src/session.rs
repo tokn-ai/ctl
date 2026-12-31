@@ -606,6 +606,7 @@ mod tests {
           .unwrap();
         });
         let request = AttachRequest {
+          history_rows: None,
           session: "missing".into(),
           resume_from: None,
           terminal_size: TerminalSize::default(),

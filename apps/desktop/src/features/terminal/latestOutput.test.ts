@@ -160,12 +160,11 @@ describe("latest terminal output", () => {
     renderer.subscribeReviewDistance(() => distances.push(renderer.getReviewDistance()));
     await renderer.restoreCheckpoint(size, history, payload, empty, "0");
     activeTerminal().scrollToLine(3);
-    await renderer.restoreCheckpoint(size, history.slice(-2), payload, empty, "0", "snapshot");
+    await renderer.restoreCheckpoint(size, history.slice(-2), payload, empty, "0", "snapshot", {
+      generation: "0", total_rows: "8", scrollback_limit: "8",
+    });
     expect(distances).toEqual([13, 2]);
-    expect(await renderer.syncHistory({
-      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
-      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "8",
-    })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "snapshot", rows: history.map((text) => ({ text, wrapped: false })) })).toBe(true);
     activeTerminal().scrollLines(1);
     expect(distances).toEqual([13, 2, 8, 7]);
   });
@@ -297,12 +296,11 @@ describe("latest terminal output", () => {
     const empty = new Uint8Array();
     await renderer.restoreCheckpoint(size, history, payload, empty, "0");
     activeTerminal().scrollToLine(3);
-    await renderer.restoreCheckpoint(size, history.slice(-2), payload, empty, "0", "snapshot");
-    expect(topLine(activeTerminal())).toBe(history[14]);
-    const pending = renderer.syncHistory({
-      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
-      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    await renderer.restoreCheckpoint(size, history.slice(-2), payload, empty, "0", "snapshot", {
+      generation: "0", total_rows: String(history.length), scrollback_limit: "128",
     });
+    expect(topLine(activeTerminal())).toBe(history[14]);
+    const pending = renderer.syncHistory({ snapshot_id: "snapshot", rows: history.map((text) => ({ text, wrapped: false })) });
     await write("\r\nfresh output");
     expect(renderer.getLatestOutputStatus()).toEqual(unread);
     if (action === "jump") renderer.jumpToLatestOutput();
@@ -319,11 +317,7 @@ describe("latest terminal output", () => {
     previous.scrollToLine(3);
     const reviewed_line = topLine(previous);
     expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
-    expect(await renderer.syncHistory({
-      terminal_size: size,
-      rows: ["earlier line", ...history].map((text) => ({ text, wrapped: false })),
-      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
-    })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "snapshot", rows: ["earlier line", ...history].map((text) => ({ text, wrapped: false })) })).toBe(true);
     expect(activeTerminal()).not.toBe(previous);
     expect(topLine(activeTerminal())).toBe(reviewed_line);
     expect(renderer.getLatestOutputStatus()).toEqual(reviewing);

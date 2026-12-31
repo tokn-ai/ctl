@@ -33,6 +33,18 @@ pub(super) fn build(
       .then(|| (delta, appended.to_vec()));
   }
 
+  // Growing the requested depth at an idle prompt only prepends rows.
+  // Compare bytes once, even when the entire history is repeated prompts.
+  if let Some(older) = target.strip_suffix(baseline) {
+    let copies = vec![HistoryDeltaCopy {
+      baseline_offset: 0,
+      target_offset: older.len() as u64,
+      bytes: baseline.len() as u64,
+    }];
+    let delta = manifest(baseline_hash, older.len(), copies);
+    return saves_bytes(&delta, target.len()).then(|| (delta, older.to_vec()));
+  }
+
   let mut rows = HashMap::new();
   let mut offset = 0;
   for row in baseline.split_inclusive(|byte| *byte == b'\n') {

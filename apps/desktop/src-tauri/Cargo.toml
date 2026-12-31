@@ -40,7 +40,7 @@ avt.workspace = true
 ctmux-client.workspace = true
 ctmux-ipc.workspace = true
 ctmux-proto.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 semver = "1"
 hex.workspace = true

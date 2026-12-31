@@ -53,6 +53,8 @@ clarifications and links may update the existing document.
 | [0019](0019-file-service-previews.md) | Cancellable file services and floating previews | Implemented |
 | [0020](0020-ctream.md) | Graphical session control with ctream | Proposed |
 | [0021](0021-terminal-delivery.md) | Terminal delivery and desktop state | Proposed |
+| [0022](0022-terminal-sync-events.md) | Terminal synchronization events | Implemented |
+| [0023](0023-on-demand-scrollback.md) | Load older scrollback on demand | Implemented |
 
 ## Current design and implementation history
 

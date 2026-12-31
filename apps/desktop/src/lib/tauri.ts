@@ -795,7 +795,7 @@ export async function detachAttachment(
 }
 
 export async function requestAttachmentCheckpoint(
-  request: AttachmentIdRequest,
+  request: AttachmentIdRequest & { history_rows?: number },
 ): Promise<void> {
   await invoke("request_attachment_checkpoint", { request });
 }

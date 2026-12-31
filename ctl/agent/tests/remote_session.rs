@@ -77,6 +77,7 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   };
 
   let attach_request = AttachRequest {
+    history_rows: None,
     session: session.session_id.clone(),
     resume_from: None,
     terminal_size: TerminalSize::default(),

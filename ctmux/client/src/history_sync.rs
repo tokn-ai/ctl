@@ -14,33 +14,24 @@ use std::{ops::Range, sync::Arc};
 pub(crate) struct HistoryBaseline {
   pub(crate) content_hash: String,
   pub(crate) bytes: Arc<Vec<u8>>,
-  decoded: Option<Arc<RetainedHistory>>,
+  decoded: Option<RetainedHistory>,
 }
 
 // Keep the exact bytes for deltas. Only a repeated snapshot merits a second,
 // decoded representation, and only for the lifetime of that one baseline.
 const MAX_RETAINED_DECODED_BYTES: usize = 2 * 1024 * 1024;
 
+#[derive(Clone)]
 struct RetainedHistory {
-  rows: Vec<TerminalHistoryRow>,
-  lines: Vec<String>,
+  total_lines: u64,
+  rows: Arc<[TerminalHistoryRow]>,
 }
 
 impl RetainedHistory {
-  fn bounded(rows: &[TerminalHistoryRow], lines: &[String]) -> Option<Arc<Self>> {
-    // These clones use the occupied lengths, independent of decoder capacity.
-    let bytes = size_of_val(rows)
-      + size_of_val(lines)
-      + rows
-        .iter()
-        .map(|row| row.text.len() + size_of_val(row.styles.as_slice()))
-        .sum::<usize>()
-      + lines.iter().map(String::len).sum::<usize>();
-    (bytes <= MAX_RETAINED_DECODED_BYTES).then(|| {
-      Arc::new(Self {
-        rows: rows.to_vec(),
-        lines: lines.to_vec(),
-      })
+  fn bounded(rows: &Arc<[TerminalHistoryRow]>, total_lines: u64) -> Option<Self> {
+    (crate::history::decoded_rows_bytes(rows) <= MAX_RETAINED_DECODED_BYTES).then(|| Self {
+      rows: Arc::clone(rows),
+      total_lines,
     })
   }
 }
@@ -121,9 +112,6 @@ fn checked_range(start: u64, len: usize, bound: usize) -> Option<Range<usize>> {
 
 pub(crate) struct HistoryTransfer {
   manifest: TerminalHistoryManifest,
-  checkpoint: TerminalCheckpoint,
-  history: TerminalHistorySnapshot,
-  history_gap: bool,
   protocol_version: ProtocolVersion,
   delta: Option<HistoryDelta>,
   bytes: Vec<u8>,
@@ -131,9 +119,8 @@ pub(crate) struct HistoryTransfer {
 
 pub(crate) struct DecodedHistory {
   bytes: Arc<Vec<u8>>,
-  rows: Vec<TerminalHistoryRow>,
-  lines: Vec<String>,
-  retained: Option<Arc<RetainedHistory>>,
+  rows: Arc<[TerminalHistoryRow]>,
+  retained: Option<RetainedHistory>,
 }
 
 fn invalid(message: &str) -> ClientError {
@@ -143,9 +130,8 @@ fn invalid(message: &str) -> ClientError {
 impl HistoryTransfer {
   pub(crate) fn new(
     manifest: TerminalHistoryManifest,
-    checkpoint: TerminalCheckpoint,
-    history: TerminalHistorySnapshot,
-    history_gap: bool,
+    checkpoint: &TerminalCheckpoint,
+    history: &TerminalHistorySnapshot,
     protocol_version: ProtocolVersion,
   ) -> Result<Self, ClientError> {
     if manifest.snapshot_id.is_empty()
@@ -154,7 +140,13 @@ impl HistoryTransfer {
       || manifest.revision != history.revision
       || manifest.total_bytes > MAX_ENCODED_HISTORY_BYTES as u64
       || manifest.total_rows > manifest.scrollback_limit
-      || manifest.scrollback_limit > 10_000
+      || manifest.deferred_rows
+        > manifest
+          .scrollback_limit
+          .saturating_sub(manifest.total_rows)
+      || (manifest.deferred_rows > 0
+        && (!ctmux_proto::supports_history_window(protocol_version) || manifest.total_rows == 0))
+      || manifest.scrollback_limit > ctmux_proto::MAX_HISTORY_ROWS
       || manifest.first_line.checked_add(history.lines.len() as u64) != Some(manifest.total_lines)
       || manifest.content_hash.len() != 64
       || !manifest
@@ -166,9 +158,6 @@ impl HistoryTransfer {
     }
     Ok(Self {
       manifest,
-      checkpoint,
-      history,
-      history_gap,
       protocol_version,
       delta: None,
       bytes: Vec::new(),
@@ -180,7 +169,7 @@ impl HistoryTransfer {
   }
 
   pub(crate) fn sequence(&self) -> u64 {
-    self.checkpoint.sequence
+    self.manifest.sequence
   }
 
   pub(crate) fn request(&self, compression: HistoryCompression) -> ClientMessage {
@@ -285,23 +274,21 @@ impl HistoryTransfer {
     if let Some(decoded) = &baseline.decoded {
       // The hash covers the rows, not the counts in the new manifest.
       if decoded.rows.len() as u64 != self.manifest.total_rows
-        || decoded.lines.len() as u64 != self.manifest.total_lines
+        || decoded.total_lines != self.manifest.total_lines
       {
         return Err(invalid("history snapshot counts do not match the baseline"));
       }
       return Ok(DecodedHistory {
         bytes: Arc::clone(&baseline.bytes),
-        rows: decoded.rows.clone(),
-        lines: decoded.lines.clone(),
-        retained: Some(Arc::clone(decoded)),
+        rows: Arc::clone(&decoded.rows),
+        retained: Some(decoded.clone()),
       });
     }
-    let (rows, lines) = self.decode_rows(&baseline.bytes)?;
+    let rows = self.decode_rows(&baseline.bytes)?;
     Ok(DecodedHistory {
       bytes: Arc::clone(&baseline.bytes),
-      retained: RetainedHistory::bounded(&rows, &lines),
+      retained: RetainedHistory::bounded(&rows, self.manifest.total_lines),
       rows,
-      lines,
     })
   }
 
@@ -314,21 +301,20 @@ impl HistoryTransfer {
     if hex::encode(Sha256::digest(encoded)) != self.manifest.content_hash {
       return Err(invalid("history snapshot checksum does not match"));
     }
-    let (rows, lines) = self.decode_rows(encoded)?;
+    let rows = self.decode_rows(encoded)?;
     Ok(DecodedHistory {
       bytes: Arc::new(reconstructed.unwrap_or_else(|| std::mem::take(&mut self.bytes))),
       rows,
-      lines,
       retained: None,
     })
   }
 
-  fn decode_rows(
-    &self,
-    encoded: &[u8],
-  ) -> Result<(Vec<TerminalHistoryRow>, Vec<String>), ClientError> {
+  fn decode_rows(&self, encoded: &[u8]) -> Result<Arc<[TerminalHistoryRow]>, ClientError> {
     let mut rows = Vec::new();
     for record in encoded.split_inclusive(|byte| *byte == b'\n') {
+      if rows.len() as u64 >= self.manifest.total_rows {
+        return Err(invalid("history snapshot exceeds its declared row count"));
+      }
       if record.last() != Some(&b'\n') {
         return Err(invalid("history snapshot contains an incomplete record"));
       }
@@ -341,33 +327,24 @@ impl HistoryTransfer {
     if rows.len() as u64 != self.manifest.total_rows {
       return Err(invalid("history snapshot row count does not match"));
     }
-    let lines = normalize_history_rows(&rows);
-    if lines.len() as u64 != self.manifest.total_lines {
+    // JSONL is always at least as long as its normalized text. In the
+    // common case the byte cap cannot drop any completed logical lines.
+    let count = if encoded.len() <= ctmux_proto::MAX_NORMALIZED_HISTORY_BYTES {
+      rows.iter().filter(|row| !row.wrapped).count()
+    } else {
+      normalize_history_rows(&rows).len()
+    };
+    if count as u64 != self.manifest.total_lines {
       return Err(invalid("history snapshot line count does not match"));
     }
-    Ok((rows, lines))
+    Ok(rows.into())
   }
 
-  pub(crate) fn into_synced(
-    mut self,
-    decoded: DecodedHistory,
-  ) -> (AttachmentEvent, HistoryBaseline) {
-    self.history.lines = decoded.lines;
-    self.history.retained_bytes = self
-      .history
-      .lines
-      .iter()
-      .map(|line| line.len() as u64 + 1)
-      .sum();
-    self.history.truncated = self.manifest.truncated;
+  pub(crate) fn into_ready(self, decoded: DecodedHistory) -> (AttachmentEvent, HistoryBaseline) {
     (
-      AttachmentEvent::HistorySynced {
+      AttachmentEvent::HistoryReady {
         snapshot_id: self.manifest.snapshot_id,
-        checkpoint: self.checkpoint,
-        history: self.history,
         rows: decoded.rows,
-        scrollback_limit: self.manifest.scrollback_limit,
-        history_gap: self.history_gap || self.manifest.truncated,
       },
       HistoryBaseline {
         content_hash: self.manifest.content_hash,
@@ -380,7 +357,7 @@ impl HistoryTransfer {
   #[cfg(test)]
   fn finish(mut self) -> Result<(AttachmentEvent, HistoryBaseline), ClientError> {
     let decoded = self.decode()?;
-    Ok(self.into_synced(decoded))
+    Ok(self.into_ready(decoded))
   }
 }
 
@@ -427,6 +404,7 @@ pub(crate) mod tests {
       input_prefix: Vec::new(),
     };
     let manifest = TerminalHistoryManifest {
+      deferred_rows: 0,
       snapshot_id: snapshot_id.into(),
       sequence,
       generation: history.generation,
@@ -441,6 +419,35 @@ pub(crate) mod tests {
       delta: None,
     };
     (manifest, checkpoint, history, bytes)
+  }
+
+  #[test]
+  fn deferred_rows_must_fit_the_negotiated_physical_window() {
+    let row = TerminalHistoryRow {
+      text: "row".into(),
+      wrapped: false,
+      styles: vec![],
+    };
+    let (mut manifest, checkpoint, history, _) = fixture(10, "snap", &[row]);
+    manifest.deferred_rows = 9_999;
+    assert!(
+      HistoryTransfer::new(manifest.clone(), &checkpoint, &history, PROTOCOL_VERSION).is_ok()
+    );
+    assert!(
+      HistoryTransfer::new(
+        manifest.clone(),
+        &checkpoint,
+        &history,
+        ctmux_proto::CONTRACT_V1_5_35
+      )
+      .is_err()
+    );
+    for count in [10_000, u64::MAX] {
+      manifest.deferred_rows = count;
+      assert!(
+        HistoryTransfer::new(manifest.clone(), &checkpoint, &history, PROTOCOL_VERSION).is_err()
+      );
+    }
   }
 
   #[test]
@@ -474,7 +481,7 @@ pub(crate) mod tests {
       ..manifest
     };
     let mut transfer =
-      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+      HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     for (index, byte) in bytes.iter().enumerate() {
       transfer
         .accept_page(
@@ -484,16 +491,11 @@ pub(crate) mod tests {
         )
         .unwrap();
     }
-    let AttachmentEvent::HistorySynced {
-      history,
-      rows: actual,
-      ..
-    } = transfer.finish().unwrap().0
-    else {
+    let AttachmentEvent::HistoryReady { rows: actual, .. } = transfer.finish().unwrap().0 else {
       panic!("expected history")
     };
-    assert_eq!(actual, rows);
-    assert_eq!(history.lines, ["界", "same", "same"]);
+    assert_eq!(actual.as_ref(), rows);
+    assert_eq!(normalize_history_rows(&actual), ["界", "same", "same"]);
   }
 
   #[test]
@@ -519,41 +521,39 @@ pub(crate) mod tests {
     ];
     let (manifest, checkpoint, history, bytes) = fixture(5, "first", &rows);
     let mut initial =
-      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+      HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     initial.accept_page(0, &bytes, None).unwrap();
     let (_, baseline) = initial.finish().unwrap();
     assert!(baseline.decoded.is_none());
 
     let (manifest, checkpoint, history, _) = fixture(9, "repeat", &rows);
-    let repeated =
-      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    let repeated = HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     let decoded = repeated.decode_baseline(&baseline).unwrap();
-    let (_, baseline) = repeated.into_synced(decoded);
+    let (_, baseline) = repeated.into_ready(decoded);
     let retained = baseline.decoded.as_ref().unwrap();
 
     let (mut manifest, checkpoint, history, _) = fixture(13, "later", &rows);
     manifest.truncated = true;
-    let later =
-      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    let later = HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     let decoded = later.decode_baseline(&baseline).unwrap();
-    assert!(Arc::ptr_eq(decoded.retained.as_ref().unwrap(), retained));
+    assert!(Arc::ptr_eq(&decoded.rows, &retained.rows));
     for (extra_rows, extra_lines) in [(1, 0), (0, 1)] {
       let (mut manifest, checkpoint, history, _) = fixture(14, "bad", &rows);
       manifest.total_rows += extra_rows;
       manifest.total_lines += extra_lines;
       manifest.first_line += extra_lines;
       let invalid =
-        HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+        HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
       assert!(invalid.decode_baseline(&baseline).is_err());
     }
-    let (event, _) = later.into_synced(decoded);
-    assert!(matches!(event, AttachmentEvent::HistorySynced {
-      snapshot_id, checkpoint, history, rows: actual, history_gap: true, ..
-    } if snapshot_id == "later" && checkpoint.sequence == 13 && history.lines == ["界end"] && actual == rows));
+    let (event, _) = later.into_ready(decoded);
+    assert!(matches!(event, AttachmentEvent::HistoryReady {
+      snapshot_id, rows: actual
+    } if snapshot_id == "later" && normalize_history_rows(&actual) == ["界end"] && actual.as_ref() == rows));
   }
 
   #[test]
-  fn decoded_retention_bounds_include_styles_and_normalized_lines() {
+  fn decoded_retention_bounds_include_styles_and_row_text() {
     let row = TerminalHistoryRow {
       text: "x".repeat(80),
       wrapped: false,
@@ -566,24 +566,24 @@ pub(crate) mod tests {
         },
       }],
     };
-    let mut rows = vec![row; 6_000];
+    let mut rows: Arc<[_]> = vec![row; 6_000].into();
     let lines = normalize_history_rows(&rows);
-    assert!(RetainedHistory::bounded(&rows, &lines).is_some());
-    for row in &mut rows {
-      for start in 1..8 {
+    assert!(RetainedHistory::bounded(&rows, lines.len() as u64).is_some());
+    for row in Arc::get_mut(&mut rows).unwrap() {
+      for start in 1..20 {
         row.styles.push(ctmux_proto::TerminalHistoryStyleSpan {
           start,
           ..row.styles[0]
         });
       }
     }
-    assert!(RetainedHistory::bounded(&rows, &lines).is_none());
+    assert!(RetainedHistory::bounded(&rows, lines.len() as u64).is_none());
     let wide = [TerminalHistoryRow {
-      text: "x".repeat(MAX_RETAINED_DECODED_BYTES / 2),
+      text: "x".repeat(MAX_RETAINED_DECODED_BYTES),
       wrapped: false,
       styles: vec![],
     }];
-    assert!(RetainedHistory::bounded(&wide, &normalize_history_rows(&wide)).is_none());
+    assert!(RetainedHistory::bounded(&wide.into(), 1).is_none());
   }
 
   #[test]
@@ -594,14 +594,8 @@ pub(crate) mod tests {
       wrapped: false,
     }];
     let (manifest, checkpoint, history, bytes) = fixture(9, "snap", &rows);
-    let mut transfer = HistoryTransfer::new(
-      manifest.clone(),
-      checkpoint.clone(),
-      history.clone(),
-      false,
-      PROTOCOL_VERSION,
-    )
-    .unwrap();
+    let mut transfer =
+      HistoryTransfer::new(manifest.clone(), &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     assert!(transfer.accept_page(1, &bytes, None).is_err());
     assert!(transfer.accept_page(0, &[], None).is_err());
     assert!(
@@ -613,8 +607,7 @@ pub(crate) mod tests {
       content_hash: "0".repeat(64),
       ..manifest
     };
-    let mut transfer =
-      HistoryTransfer::new(bad, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    let mut transfer = HistoryTransfer::new(bad, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     transfer.accept_page(0, &bytes, None).unwrap();
     assert!(transfer.finish().is_err());
   }
@@ -683,9 +676,8 @@ pub(crate) mod tests {
           delta: Some(delta),
           ..manifest.clone()
         },
-        checkpoint.clone(),
-        history.clone(),
-        false,
+        &checkpoint,
+        &history,
         version,
       )
       .unwrap();
@@ -697,7 +689,7 @@ pub(crate) mod tests {
       transfer.accept_page(0, &bytes, None).unwrap();
       assert!(matches!(
         transfer.finish().unwrap().0,
-        AttachmentEvent::HistorySynced { rows: actual, .. } if actual == rows
+        AttachmentEvent::HistoryReady { rows: actual, .. } if actual.as_ref() == rows
       ));
     }
   }
@@ -705,11 +697,10 @@ pub(crate) mod tests {
   #[test]
   fn empty_snapshot_completes_without_a_page_request() {
     let (manifest, checkpoint, history, _) = fixture(9, "snap", &[]);
-    let transfer =
-      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    let transfer = HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     assert!(transfer.is_complete());
     assert!(
-      matches!(transfer.finish().unwrap().0, AttachmentEvent::HistorySynced { rows, .. } if rows.is_empty())
+      matches!(transfer.finish().unwrap().0, AttachmentEvent::HistoryReady { rows, .. } if rows.is_empty())
     );
   }
 
@@ -723,7 +714,7 @@ pub(crate) mod tests {
       }];
       let (manifest, checkpoint, history, bytes) = fixture(9, "snap", &rows);
       let mut transfer =
-        HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+        HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
       transfer.accept_page(0, &bytes, None).unwrap();
       assert!(transfer.finish().is_err());
     }
@@ -746,7 +737,7 @@ pub(crate) mod tests {
     }];
     let (manifest, checkpoint, history, bytes) = fixture(9, "snap", &rows);
     let mut transfer =
-      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+      HistoryTransfer::new(manifest, &checkpoint, &history, PROTOCOL_VERSION).unwrap();
     transfer.accept_page(0, &bytes, None).unwrap();
     assert!(transfer.finish().is_err());
   }

@@ -243,6 +243,7 @@ async fn guarded_send_checks_the_input_lease_even_during_reconnect() -> Result<(
     version: "test".into(),
   };
   let request = || AttachRequest {
+    history_rows: None,
     session: id.into(),
     terminal_size: TerminalSize::default(),
     resume_from: None,

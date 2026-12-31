@@ -778,13 +778,12 @@ async fn kill_session<C: Connector>(connector: &C, session: &str) -> Result<(), 
 pub async fn attach_session<C: Connector>(
   connector: &C,
   session: &str,
-  initial_resume_from: Option<u64>,
+  mut resume_from: Option<u64>,
   request_input_lease: bool,
   request_layout_lease: bool,
 ) -> Result<(), CommandError> {
   let identity = client_identity(connector);
   let mut terminal_selector = session.to_owned();
-  let mut resume_from = initial_resume_from;
   let mut reconnect_delay = INITIAL_RECONNECT_DELAY;
   let mut recover_leases_after_connection_loss = false;
   let mut attachment_token = None;
@@ -799,6 +798,9 @@ pub async fn attach_session<C: Connector>(
       Err(error) => return Err(connection_error(error)),
     };
     let request = AttachRequest {
+      // The raw presenter restores the screen and leaves scrollback to
+      // its host terminal. Select the smallest negotiated history window.
+      history_rows: Some(1),
       session: terminal_selector.clone(),
       resume_from,
       terminal_size: current_terminal_size(),

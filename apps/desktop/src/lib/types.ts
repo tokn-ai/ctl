@@ -1118,6 +1118,7 @@ export interface AppNotification extends NotificationInput {
 }
 
 export interface OpenAttachmentRequest {
+  history_rows?: number;
   target: ConnectionTarget;
   session: string;
   resume_from: Sequence | null;
@@ -1255,6 +1256,7 @@ export interface TerminalHistoryManifest {
   generation: string;
   revision: string;
   total_rows: string;
+  deferred_rows: string;
   total_bytes: string;
   total_lines: string;
   first_line: string;
@@ -1282,27 +1284,24 @@ interface PresentationEventBase extends AttachmentEventBase {
   event_id: string;
 }
 
-export interface CheckpointEvent extends PresentationEventBase {
-  event_type: "checkpoint";
+export interface ReplaceEvent extends PresentationEventBase {
+  event_type: "replace";
   checkpoint: TerminalCheckpoint;
   history: TerminalHistorySnapshot;
   history_manifest?: TerminalHistoryManifest;
   history_gap: boolean;
 }
 
-export interface HistorySyncedEvent extends AttachmentEventBase {
-  event_type: "history_synced";
+export interface HistoryReadyEvent extends AttachmentEventBase {
+  event_type: "history_ready";
   snapshot_id: string;
-  checkpoint: TerminalCheckpoint;
-  history: TerminalHistorySnapshot;
   rows: TerminalHistoryRow[];
-  scrollback_limit: string;
-  history_gap: boolean;
 }
 
-export interface OutputEvent extends PresentationEventBase {
-  /** A screen delta paints the entire sequence range with fewer VT bytes. */
-  event_type: "output" | "screen_delta";
+export interface AdvanceEvent extends PresentationEventBase {
+  event_type: "advance";
+  /** A repaint covers the entire range with fewer VT bytes. */
+  kind: "raw" | "repaint";
   sequence_start: Sequence;
   sequence_end: Sequence;
   data_base64: string;
@@ -1318,7 +1317,7 @@ export interface HiddenActivityEvent extends AttachmentEventBase {
 }
 
 /** Replay a contiguous run already presented by the native model. */
-export interface RendererCatchUpEvent extends Omit<OutputEvent, "event_type"> {
+export interface RendererCatchUpEvent extends Omit<AdvanceEvent, "event_type" | "kind"> {
   event_type: "renderer_catch_up";
 }
 
@@ -1389,9 +1388,9 @@ export interface AttachmentErrorEvent extends AttachmentEventBase {
 
 export type AttachmentEvent =
   | AttachmentStatisticsEvent
-  | CheckpointEvent
-  | HistorySyncedEvent
-  | OutputEvent
+  | ReplaceEvent
+  | HistoryReadyEvent
+  | AdvanceEvent
   | HiddenActivityEvent
   | RendererCatchUpEvent
   | PtyGeometryChangedEvent

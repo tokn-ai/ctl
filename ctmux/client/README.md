@@ -6,6 +6,29 @@ Client library for persistent ctmux terminal sessions and views.
 actions on a selected transport. `AttachmentControl` queues lease and detach
 requests; authoritative outcomes arrive through the controller's event stream.
 
+### Presenting a live terminal
+
+Keep one ordered event receiver per attachment. Use the checkpoint and its
+snapshot ID together. Resizing can replace the screen at the same byte offset.
+
+| `AttachmentEvent` | Renderer action |
+| --- | --- |
+| `Replace` | Cancel older history work. Restore the screen and preview and acknowledge the checkpoint. Retain its decoded state while history is pending. |
+| `Advance` | Write raw bytes or the entire compact VT repaint once. Acknowledge `sequence_end` after applying the write. |
+| `HistoryReady` | Match `snapshot_id` to the current replacement. Rebuild from its saved checkpoint and verified rows, replay intervening writes off-screen and publish at the live offset. |
+
+`HistoryReady` carries only the snapshot ID and styled physical rows.
+Verification can complete before presentation or persistence. Discard
+superseded work and request a new checkpoint if the local replay no longer
+covers the required interval.
+
+Set `AttachRequest.history_rows` to `Some(ctmux_proto::initial_history_rows(size.rows))`
+for a bounded initial window or `None` for all retained history. For a
+manifest with `deferred_rows > 0`, use `control.request_history_rows(256)`
+to expand. `control.request_checkpoint()` preserves that depth for recovery.
+Older contracts automatically omit the new field and retain full transfers.
+See [ctmux 1.5.36](../../docs/ctmux-protocol.md#on-demand-scrollback-in-1536).
+
 ### Choosing how to take input
 
 For an agent, open a viewing attachment with `request_input_lease: false`.

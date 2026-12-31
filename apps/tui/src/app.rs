@@ -288,7 +288,7 @@ impl<'a> App<'a> {
             .or(self.ended.clone())
             .unwrap_or_default(),
           lines: pane.model.copy_lines(),
-          history_gap: pane.history_gap(),
+          history_gap: pane.archive_history_gap(),
         }),
     );
     if terminals.is_empty() {
@@ -773,6 +773,9 @@ impl<'a> App<'a> {
           notices.push((NoticeKind::Connection, error.to_string()));
         }
       }
+      if let Some(copy) = self.copies.get_mut(id) {
+        pane.update_copy(copy);
+      }
       if pane.revoked {
         self.migrated_panes.insert(id.clone());
       }
@@ -1059,9 +1062,7 @@ impl<'a> App<'a> {
   fn new_copy(&self, id: &str) -> Option<CopyMode> {
     let pane = self.panes.get(id)?;
     let (width, height) = self.copy_size(&CopyTarget::Pane(id.into()));
-    let (prefix, rows) = pane.model.copy_snapshot();
-    let mut mode = CopyMode::from_rows(prefix, rows, width);
-    mode.history_gap = pane.history_gap();
+    let mut mode = pane.freeze_history(width);
     mode.fit(width, height);
     Some(mode)
   }
@@ -1563,7 +1564,7 @@ impl<'a> App<'a> {
           terminal_id: self.focused.clone(),
           reason: pane.ended.clone().unwrap_or_default(),
           lines: pane.model.copy_lines(),
-          history_gap: pane.history_gap(),
+          history_gap: pane.archive_history_gap(),
         });
       pane.close().await;
     }
@@ -2117,7 +2118,9 @@ impl<'a> App<'a> {
         KeyCode::Enter => {
           if let Some(terminal) = archive.terminals.get(*index) {
             let mut mode = CopyMode::new(terminal.lines.clone());
-            mode.history_gap = terminal.history_gap;
+            if terminal.history_gap {
+              mode.coverage = crate::model::HistoryCoverage::Incomplete;
+            }
             self.archive_copy = Some(mode);
           }
         }

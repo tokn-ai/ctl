@@ -413,6 +413,7 @@ pub struct RenameSessionRequestDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OpenAttachmentRequestDto {
+  pub history_rows: Option<u64>,
   #[serde(default)]
   pub cache_host_key: Option<String>,
   pub cache_preview: Option<CachePreviewCursorDto>,
@@ -466,6 +467,12 @@ impl OpenAttachmentResponseDto {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AttachmentRequestDto {
   pub attachment_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckpointRequestDto {
+  pub attachment_id: String,
+  pub history_rows: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -616,6 +623,7 @@ pub struct TerminalHistoryManifestDto {
   pub generation: String,
   pub revision: String,
   pub total_rows: String,
+  pub deferred_rows: String,
   pub total_bytes: String,
   pub total_lines: String,
   pub first_line: String,
@@ -632,6 +640,7 @@ impl From<TerminalHistoryManifest> for TerminalHistoryManifestDto {
       generation: value.generation.to_string(),
       revision: value.revision.to_string(),
       total_rows: value.total_rows.to_string(),
+      deferred_rows: value.deferred_rows.to_string(),
       total_bytes: value.total_bytes.to_string(),
       total_lines: value.total_lines.to_string(),
       first_line: value.first_line.to_string(),
@@ -743,26 +752,25 @@ pub enum AttachmentEventDto {
     attachment_id: String,
     last_seen_at_ms: u64,
   },
-  Checkpoint {
+  Replace {
     attachment_id: String,
     event_id: String,
     checkpoint: TerminalCheckpointDto,
     history: TerminalHistorySnapshotDto,
     #[serde(skip_serializing_if = "Option::is_none")]
-    history_manifest: Option<TerminalHistoryManifestDto>,
+    history_manifest: Option<Box<TerminalHistoryManifestDto>>,
     history_gap: bool,
   },
-  HistorySynced {
+  HistoryReady {
     attachment_id: String,
     snapshot_id: String,
-    checkpoint: TerminalCheckpointDto,
-    history: TerminalHistorySnapshotDto,
-    rows: Vec<TerminalHistoryRow>,
-    scrollback_limit: String,
-    history_gap: bool,
+    rows: std::sync::Arc<[TerminalHistoryRow]>,
   },
-  Output(OutputDto),
-  ScreenDelta(OutputDto),
+  Advance {
+    kind: ctmux_client::AdvanceKind,
+    #[serde(flatten)]
+    output: OutputDto,
+  },
   RendererCatchUp(OutputDto),
   HiddenActivity {
     attachment_id: String,
@@ -831,7 +839,7 @@ impl AttachmentEventDto {
     }
   }
 
-  pub fn checkpoint(
+  pub fn replace(
     attachment_id: &str,
     event_id: String,
     checkpoint: TerminalCheckpoint,
@@ -839,12 +847,12 @@ impl AttachmentEventDto {
     history_manifest: Option<TerminalHistoryManifest>,
     history_gap: bool,
   ) -> Self {
-    Self::Checkpoint {
+    Self::Replace {
       attachment_id: attachment_id.into(),
       event_id,
       checkpoint: checkpoint.into(),
       history: history.into(),
-      history_manifest: history_manifest.map(Into::into),
+      history_manifest: history_manifest.map(|manifest| Box::new(manifest.into())),
       history_gap,
     }
   }
@@ -1241,17 +1249,42 @@ mod tests {
 
   #[test]
   fn output_preserves_sequence_precision_and_bytes() {
-    let event = AttachmentEventDto::Output(OutputDto::new(
-      "attachment",
-      "event".into(),
-      u64::MAX - 2,
-      u64::MAX,
-      &[0, 0xff],
-    ));
+    let event = AttachmentEventDto::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
+      output: OutputDto::new(
+        "attachment",
+        "event".into(),
+        u64::MAX - 2,
+        u64::MAX,
+        &[0, 0xff],
+      ),
+    };
     let json = serde_json::to_value(event).unwrap();
-    assert_eq!(json["event_type"], "output");
+    assert_eq!(json["event_type"], "advance");
+    assert_eq!(json["kind"], "raw");
     assert_eq!(json["sequence_end"], u64::MAX.to_string());
     assert_eq!(json["data_base64"], "AP8=");
+  }
+
+  #[test]
+  fn history_ready_references_the_replacement_without_sending_its_screen_or_lines_again() {
+    let event = AttachmentEventDto::HistoryReady {
+      attachment_id: "viewer".into(),
+      snapshot_id: "snapshot".into(),
+      rows: vec![TerminalHistoryRow {
+        text: "styled".into(),
+        wrapped: true,
+        styles: vec![],
+      }]
+      .into(),
+    };
+    assert_eq!(
+      serde_json::to_value(event).unwrap(),
+      serde_json::json!({
+        "event_type":"history_ready", "attachment_id":"viewer", "snapshot_id":"snapshot",
+        "rows":[{"text":"styled","wrapped":true}]
+      })
+    );
   }
 
   #[test]
@@ -1277,6 +1310,7 @@ mod tests {
   #[test]
   fn history_manifest_preserves_offsets_and_snapshot_identity() {
     let dto = TerminalHistoryManifestDto::from(TerminalHistoryManifest {
+      deferred_rows: 0,
       snapshot_id: "snapshot-at-same-sequence-after-resize".into(),
       sequence: u64::MAX,
       generation: u64::MAX,

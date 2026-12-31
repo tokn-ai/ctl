@@ -848,9 +848,8 @@ async fn forward_buffered_events(
     };
     rendered_after_close |= matches!(
       event,
-      AttachmentEvent::Checkpoint { .. }
-        | AttachmentEvent::Output { .. }
-        | AttachmentEvent::ScreenDelta { .. }
+      AttachmentEvent::Replace { .. }
+        | AttachmentEvent::Advance { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
     );
     observe_event(observations, &actor.attachment_id, channel, &event)?;
@@ -895,7 +894,7 @@ async fn forward_event(
   event: AttachmentEvent,
 ) -> CommandResult<()> {
   let event = match event {
-    AttachmentEvent::Checkpoint {
+    AttachmentEvent::Replace {
       checkpoint,
       history,
       history_manifest,
@@ -905,7 +904,7 @@ async fn forward_event(
         sequence: checkpoint.sequence,
       };
       let event_id = actor.set_pending(acknowledgement).await?;
-      AttachmentEventDto::checkpoint(
+      AttachmentEventDto::replace(
         &actor.attachment_id,
         event_id,
         checkpoint,
@@ -914,40 +913,22 @@ async fn forward_event(
         history_gap,
       )
     }
-    AttachmentEvent::HistorySynced {
-      snapshot_id,
-      checkpoint,
-      history,
-      rows,
-      scrollback_limit,
-      history_gap,
-    } => AttachmentEventDto::HistorySynced {
+    AttachmentEvent::HistoryReady { snapshot_id, rows } => AttachmentEventDto::HistoryReady {
       attachment_id: actor.attachment_id.clone(),
       snapshot_id,
-      checkpoint: checkpoint.into(),
-      history: history.into(),
       rows,
-      scrollback_limit: scrollback_limit.to_string(),
-      history_gap,
     },
-    AttachmentEvent::Output {
+    AttachmentEvent::Advance {
+      kind,
       sequence_start,
       sequence_end,
       data,
-    } => AttachmentEventDto::Output(
-      actor
+    } => AttachmentEventDto::Advance {
+      kind,
+      output: actor
         .pending_output(sequence_start, sequence_end, &data)
         .await?,
-    ),
-    AttachmentEvent::ScreenDelta {
-      sequence_start,
-      sequence_end,
-      data,
-    } => AttachmentEventDto::ScreenDelta(
-      actor
-        .pending_output(sequence_start, sequence_end, &data)
-        .await?,
-    ),
+    },
     AttachmentEvent::PtyGeometryChanged {
       terminal_size,
       observed_sequence,
@@ -1076,6 +1057,7 @@ mod tests {
       client,
       &identity,
       AttachRequest {
+        history_rows: None,
         session: "session".into(),
         resume_from: Some(0),
         terminal_size: TerminalSize::default(),
@@ -1197,7 +1179,7 @@ mod tests {
       .iter()
       .map(|event| event["event_type"].as_str().unwrap())
       .collect();
-    assert_eq!(types.iter().filter(|kind| **kind == "output").count(), 2);
+    assert_eq!(types.iter().filter(|kind| **kind == "advance").count(), 2);
     assert!(delivered.iter().any(|event| {
       event["event_type"] == "attachment_statistics"
         && event["pending_events"] == 1
@@ -1343,7 +1325,8 @@ mod tests {
     forward_event(
       &actor,
       &channel,
-      AttachmentEvent::ScreenDelta {
+      AttachmentEvent::Advance {
+        kind: ctmux_client::AdvanceKind::Repaint,
         sequence_start: end - 498,
         sequence_end: end,
         data: b"\r42".to_vec(),
@@ -1352,7 +1335,8 @@ mod tests {
     .await
     .unwrap();
     let event = receiver.try_recv().unwrap();
-    assert_eq!(event["event_type"], "screen_delta");
+    assert_eq!(event["event_type"], "advance");
+    assert_eq!(event["kind"], "repaint");
     assert_eq!(event["attachment_id"], "owner");
     assert_eq!(event["sequence_start"], (end - 498).to_string());
     assert_eq!(event["sequence_end"], end.to_string());
@@ -1492,7 +1476,7 @@ mod tests {
     )
     .await
     .unwrap();
-    while receiver.recv().await.unwrap()["event_type"] != "output" {}
+    while receiver.recv().await.unwrap()["event_type"] != "advance" {}
     // Deliberately leave the presentation unacknowledged. Statistics continue
     // over the same channel while ordinary event forwarding waits for it.
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
@@ -1941,7 +1925,7 @@ mod tests {
       .unwrap();
     let (output_sent, mut output) = tokio::sync::mpsc::channel(1);
     let channel = Channel::new(move |body| {
-      if body.deserialize::<serde_json::Value>().unwrap()["event_type"] == "output" {
+      if body.deserialize::<serde_json::Value>().unwrap()["event_type"] == "advance" {
         let _ = output_sent.try_send(());
       }
       Ok(())

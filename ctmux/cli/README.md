@@ -47,7 +47,9 @@ The CLI initiates acquisitions only. The
 fixed-duration and idle-timeout loans. In interactive `--raw` mode,
 **Ctrl+G** declines a pending request or reclaims lent input.
 Raw mode treats forwarded stdin bytes as typing, so an automatic terminal
-reply can also decline a pending request.
+reply can also decline a pending request. Raw mode restores the screen
+and uses the host terminal's own scrollback. With `ctmux` 1.5.36 it requests
+the minimum one-row window. The TUI can fetch older rows on demand.
 
 `ctmux --resume` opens the existing-session picker, or creates one shell when
 no sessions exist. `--socket PATH` and `--prefix Ctrl+a` still apply; resume

@@ -53,6 +53,8 @@ pub struct ClientIdentity {
 )]
 #[derive(Debug, Clone)]
 pub struct AttachRequest {
+  /// Newest physical history rows to request. Older daemons always send the full window.
+  pub history_rows: Option<u64>,
   pub session: String,
   pub resume_from: Option<u64>,
   pub terminal_size: TerminalSize,
@@ -279,40 +281,37 @@ impl Default for AttachmentControllerOptions {
   }
 }
 
+/// How the payload covers its half-open range in the original PTY byte stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvanceKind {
+  /// Exact output bytes. The byte count must match the range.
+  Raw,
+  /// Atomic VT repaint replacing a longer range of screen-only redraws.
+  Repaint,
+}
+
 /// An ordered event delivered by an [`AttachmentController`].
 ///
-/// `output`, `screen_delta`, `checkpoint`, and `pty_geometry_changed` are kept
-/// separate. A renderer must reset or recreate its terminal model for a
-/// checkpoint before accepting subsequent raw output; a geometry change affects
-/// the PTY/parser grid but never a client viewport or ownership lease.
+/// A replacement establishes the base for subsequent advances and history.
+/// Only replacements and advances move the live byte cursor. Legacy geometry
+/// changes update the parser grid independently of the client's viewport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttachmentEvent {
-  Checkpoint {
+  Replace {
     checkpoint: TerminalCheckpoint,
     history: TerminalHistorySnapshot,
     history_manifest: Option<TerminalHistoryManifest>,
     history_gap: bool,
   },
-  /// A complete history transfer at an earlier live checkpoint. A presenter
-  /// must catch its history model up before publishing it, never restore this
-  /// checkpoint directly into the active screen.
-  HistorySynced {
+  /// Verified primary rows at a prior replacement. Install off-screen and
+  /// replay intervening advances before publication. Never rewind live state.
+  HistoryReady {
     snapshot_id: String,
-    checkpoint: TerminalCheckpoint,
-    history: TerminalHistorySnapshot,
-    rows: Vec<TerminalHistoryRow>,
-    scrollback_limit: u64,
-    history_gap: bool,
+    rows: Arc<[TerminalHistoryRow]>,
   },
-  Output {
-    sequence_start: u64,
-    sequence_end: u64,
-    data: Vec<u8>,
-  },
-  /// Replacement VT operations for a contiguous range of screen-only redraws.
-  /// Apply the operations once, then acknowledge the original sequence end.
-  /// The payload length is smaller than the raw byte range it represents.
-  ScreenDelta {
+  Advance {
+    kind: AdvanceKind,
     sequence_start: u64,
     sequence_end: u64,
     data: Vec<u8>,
@@ -572,7 +571,9 @@ enum AttachmentCommand {
   ReleaseLease {
     lease: LeaseKind,
   },
-  RequestCheckpoint,
+  RequestCheckpoint {
+    history_rows: Option<u64>,
+  },
   Detach,
 }
 
@@ -620,6 +621,8 @@ pub enum AttachmentCommandError {
   LayoutLeaseRequired,
   #[error("checkpoint recovery requires ctmux contract 1.1.14")]
   CheckpointRecoveryUnavailable,
+  #[error("history windows require ctmux contract 1.5.36 and a depth of 1 to 10000 rows")]
+  InvalidHistoryWindow,
   #[error("view zoom requires ctmux contract 1.1.15")]
   ViewZoomUnavailable,
   #[error("pane resizing requires ctmux contract 1.1.16")]
@@ -1023,7 +1026,37 @@ impl AttachmentControl {
     if self.protocol_version == ctmux_proto::CONTRACT_V1_0_13 {
       return Err(AttachmentCommandError::CheckpointRecoveryUnavailable);
     }
-    self.send(AttachmentCommand::RequestCheckpoint).await
+    self
+      .send(AttachmentCommand::RequestCheckpoint { history_rows: None })
+      .await
+  }
+
+  /// Request a new screen and a matching suffix of primary scrollback.
+  ///
+  /// # Errors
+  /// Returns an error for an unsupported depth or contract, or a closed attachment.
+  pub async fn request_history_rows(&self, rows: u64) -> Result<(), AttachmentCommandError> {
+    if !ctmux_proto::valid_history_window(self.protocol_version, rows) {
+      return Err(AttachmentCommandError::InvalidHistoryWindow);
+    }
+    self
+      .send(AttachmentCommand::RequestCheckpoint {
+        history_rows: Some(rows),
+      })
+      .await
+  }
+
+  /// Queue a speculative expansion without delaying input or a rendering tick.
+  /// A busy command queue can be retried while the viewer still needs rows.
+  #[must_use]
+  pub fn try_request_history_rows(&self, rows: u64) -> bool {
+    ctmux_proto::valid_history_window(self.protocol_version, rows)
+      && self
+        .commands
+        .try_send(AttachmentCommand::RequestCheckpoint {
+          history_rows: Some(rows),
+        })
+        .is_ok()
   }
 
   /// Acknowledges that the renderer applied an `output` or `screen_delta` event
@@ -1365,7 +1398,7 @@ where
     request_running_command: request.request_running_command,
     presentation_window_bytes: request.presentation_window_bytes,
   };
-  begin_attachment(stream, identity, message).await
+  begin_attachment(stream, identity, message, request.history_rows).await
 }
 
 /// Rebinds a replacement transport to a recently disconnected attachment.
@@ -1396,13 +1429,14 @@ where
     request_running_command: request.request_running_command,
     presentation_window_bytes: request.presentation_window_bytes,
   };
-  begin_attachment(stream, identity, message).await
+  begin_attachment(stream, identity, message, request.history_rows).await
 }
 
 async fn begin_attachment<S>(
   mut stream: S,
   identity: &ClientIdentity,
   message: ClientMessage,
+  history_rows: Option<u64>,
 ) -> Result<(S, AttachedSession), ClientError>
 where
   S: AsyncRead + AsyncWrite + Unpin,
@@ -1413,6 +1447,8 @@ where
   write_frame(
     &mut stream,
     &ctmux_proto::OpeningRequest {
+      history_rows: history_rows
+        .filter(|_| ctmux_proto::supports_history_window(handshake.protocol_version)),
       request: message,
       client_identity,
     },
@@ -1521,13 +1557,12 @@ impl<S> AttachmentController<S> {
           manifest,
           attached
             .checkpoint
-            .clone()
+            .as_ref()
             .ok_or(ClientError::CheckpointHistoryPresenceMismatch)?,
           attached
             .history
-            .clone()
+            .as_ref()
             .ok_or(ClientError::CheckpointHistoryPresenceMismatch)?,
-          attached.history_gap,
           attached.handshake_info.protocol_version,
         )
       })
@@ -1738,7 +1773,7 @@ impl<S> AttachmentController<S> {
       );
       match self
         .emit_event(
-          AttachmentEvent::Checkpoint {
+          AttachmentEvent::Replace {
             checkpoint,
             history,
             history_manifest,
@@ -1834,7 +1869,8 @@ impl<S> AttachmentController<S> {
         self
           .deliver_output(
             sequence_end,
-            AttachmentEvent::Output {
+            AttachmentEvent::Advance {
+              kind: crate::AdvanceKind::Raw,
               sequence_start,
               sequence_end,
               data,
@@ -1853,7 +1889,8 @@ impl<S> AttachmentController<S> {
         self
           .deliver_output(
             sequence_end,
-            AttachmentEvent::ScreenDelta {
+            AttachmentEvent::Advance {
+              kind: crate::AdvanceKind::Repaint,
               sequence_start,
               sequence_end,
               data,
@@ -2027,23 +2064,19 @@ impl<S> AttachmentController<S> {
     receipt: metrics::PresentationReceipt,
     writer_statuses: &mut mpsc::UnboundedReceiver<WriterStatus>,
   ) -> Result<ControllerAction, ClientError> {
-    self.accept_checkpoint(&checkpoint, &history)?;
+    // Validate the paired manifest before mutating the live or resume cursor.
     let delta = history_manifest
       .as_mut()
       .and_then(|manifest| manifest.delta.take());
-    self.history_transfer = history_manifest
+    let transfer = history_manifest
       .clone()
       .map(|mut manifest| {
         manifest.delta = delta;
-        history_sync::HistoryTransfer::new(
-          manifest,
-          checkpoint.clone(),
-          history.clone(),
-          history_gap,
-          self.protocol_version,
-        )
+        history_sync::HistoryTransfer::new(manifest, &checkpoint, &history, self.protocol_version)
       })
       .transpose()?;
+    self.accept_checkpoint(&checkpoint, &history)?;
+    self.history_transfer = transfer;
     self.history_started = false;
     self.pending_history = None;
     self.queue_history_request(None);
@@ -2059,7 +2092,7 @@ impl<S> AttachmentController<S> {
     );
     self
       .emit_event(
-        AttachmentEvent::Checkpoint {
+        AttachmentEvent::Replace {
           checkpoint,
           history,
           history_manifest,
@@ -2187,7 +2220,7 @@ impl<S> AttachmentController<S> {
       .history_received
       .as_ref()
       .map(|_| transfer.snapshot_id().to_owned());
-    let (event, baseline) = transfer.into_synced(decoded);
+    let (event, baseline) = transfer.into_ready(decoded);
     if persist
       && let Some(cache) = self.history_cache.clone()
       && self
@@ -2246,7 +2279,9 @@ impl<S> AttachmentController<S> {
       self.history_transfer = None;
       self.history_started = false;
       self.pending_history = None;
-      self.queue_history_request(Some(ClientMessage::RequestCheckpoint));
+      self.queue_history_request(Some(ClientMessage::RequestCheckpoint {
+        history_rows: None,
+      }));
     }
   }
 
@@ -2789,7 +2824,7 @@ async fn drive_attachment_writer<W>(
           Err(error) => break WriterStatus::Fatal(error),
         }
       }
-      // A checkpoint requested by the consumer of HistorySynced should
+      // A checkpoint requested by the consumer of HistoryReady should
       // see the verified history as its baseline on the daemon.
       message = next_history_message(&mut channels.history_received) => {
         match send_attachment_message(&mut writer, &message).await {
@@ -2935,7 +2970,9 @@ where
       decision,
     },
     AttachmentCommand::ReleaseLease { lease } => ClientMessage::ReleaseLease { lease },
-    AttachmentCommand::RequestCheckpoint => ClientMessage::RequestCheckpoint,
+    AttachmentCommand::RequestCheckpoint { history_rows } => {
+      ClientMessage::RequestCheckpoint { history_rows }
+    }
     AttachmentCommand::Detach => unreachable!("detach exits before command conversion"),
   };
   send_attachment_message(writer, &message).await
@@ -3413,7 +3450,7 @@ async fn present_interactive_events(
   let mut stdout = tokio::io::stdout();
   while let Some(event) = events.recv().await {
     match event {
-      AttachmentEvent::Checkpoint {
+      AttachmentEvent::Replace {
         checkpoint,
         history: _,
         history_manifest: _,
@@ -3435,10 +3472,7 @@ async fn present_interactive_events(
             .await;
         }
       }
-      AttachmentEvent::Output {
-        sequence_end, data, ..
-      }
-      | AttachmentEvent::ScreenDelta {
+      AttachmentEvent::Advance {
         sequence_end, data, ..
       } => {
         stdout.write_all(&data).await?;
@@ -3474,7 +3508,7 @@ async fn present_interactive_events(
       | AttachmentEvent::ViewChanged { .. }
       | AttachmentEvent::PaneResizeResult { .. }
       | AttachmentEvent::PaneMoveResult { .. }
-      | AttachmentEvent::HistorySynced { .. }
+      | AttachmentEvent::HistoryReady { .. }
       | AttachmentEvent::HeartbeatAck { .. }
       | AttachmentEvent::Exited { .. } => {}
       AttachmentEvent::ServerError { message, .. } => eprintln!("\r\n[ctmux: {message}]"),
@@ -4785,7 +4819,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint { .. })
+      Some(AttachmentEvent::Replace { .. })
     ));
     control.acknowledge_checkpoint(5).await.unwrap();
     failed_write.await.unwrap();
@@ -4796,7 +4830,8 @@ mod tests {
     let _ = allow_read.send(());
     assert_eq!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 5,
         sequence_end: 8,
         data: b"end".to_vec(),
@@ -4874,6 +4909,14 @@ mod tests {
 
   #[tokio::test]
   async fn begin_attach_works_over_a_generic_duplex_stream() {
+    check_attach_depth(ctmux_proto::CONTRACT_V1_5_35, None).await;
+    check_attach_depth(PROTOCOL_VERSION, Some(64)).await;
+  }
+
+  async fn check_attach_depth(
+    protocol_version: ctl_core::protocol::ProtocolVersion,
+    expected_depth: Option<u64>,
+  ) {
     let (client, mut daemon) = tokio::io::duplex(4096);
     let expected_shell_state = shell_state(4, "/workspace");
     let server_shell_state = expected_shell_state.clone();
@@ -4886,7 +4929,7 @@ mod tests {
       write_frame(
         &mut daemon,
         &ServerMessage::HandshakeAccepted {
-          protocol_version: PROTOCOL_VERSION,
+          protocol_version,
           protocols: vec![ctmux_proto::protocol_info()],
           server_version: "test".into(),
           build: None,
@@ -4897,9 +4940,10 @@ mod tests {
       .await
       .unwrap();
 
-      let attach: ClientMessage = read_frame(&mut daemon).await.unwrap().unwrap();
+      let attach: ctmux_proto::OpeningRequest = read_frame(&mut daemon).await.unwrap().unwrap();
+      assert_eq!(attach.history_rows, expected_depth);
       assert!(matches!(
-        attach,
+        attach.request,
         ClientMessage::AttachSession {
           request_input_lease: true,
           request_layout_lease: false,
@@ -4945,6 +4989,7 @@ mod tests {
         version: "test".into(),
       },
       AttachRequest {
+        history_rows: Some(64),
         session: "work".into(),
         resume_from: Some(12),
         terminal_size: TerminalSize::default(),
@@ -4960,7 +5005,7 @@ mod tests {
 
     assert_eq!(attached.session.name, "work");
     assert_eq!(attached.handshake_info.server_version, "test");
-    assert_eq!(attached.handshake_info.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(attached.handshake_info.protocol_version, protocol_version);
     assert!(attached.handshake_info.build.is_none());
     assert!(attached.input_lease.owned_by_client);
     assert_eq!(attached.shell_state, expected_shell_state);
@@ -5118,7 +5163,8 @@ mod tests {
 
     assert_eq!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 0,
         sequence_end: 3,
         data: b"abc".to_vec(),
@@ -5156,7 +5202,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint { .. })
+      Some(AttachmentEvent::Replace { .. })
     ));
     acknowledgement.await.unwrap().unwrap();
     assert_eq!(state.resume_sequence(), Some(7));
@@ -5176,7 +5222,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint { .. })
+      Some(AttachmentEvent::Replace { .. })
     ));
 
     let error = control.acknowledge_output(7).await.unwrap_err();
@@ -5213,7 +5259,12 @@ mod tests {
     )
     .await
     .unwrap();
-    let Some(AttachmentEvent::Output { sequence_end, .. }) = events.recv().await else {
+    let Some(AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Raw,
+      sequence_end,
+      ..
+    }) = events.recv().await
+    else {
       panic!("expected output event");
     };
     control.acknowledge_output(sequence_end).await.unwrap();
@@ -5233,7 +5284,7 @@ mod tests {
     .unwrap();
     assert_eq!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint {
+      Some(AttachmentEvent::Replace {
         checkpoint: checkpoint.clone(),
         history: terminal_history(checkpoint.sequence),
         history_gap: true,
@@ -5283,7 +5334,7 @@ mod tests {
     .unwrap();
     assert_eq!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint {
+      Some(AttachmentEvent::Replace {
         checkpoint: checkpoint.clone(),
         history: terminal_history(checkpoint.sequence),
         history_gap: true,
@@ -5370,7 +5421,12 @@ mod tests {
     control.acknowledge_geometry(0).await.unwrap();
     assert_eq!(state.resume_sequence(), Some(0));
 
-    let Some(AttachmentEvent::Output { sequence_end, .. }) = events.recv().await else {
+    let Some(AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Raw,
+      sequence_end,
+      ..
+    }) = events.recv().await
+    else {
       panic!("expected output after geometry event");
     };
     control.acknowledge_output(sequence_end).await.unwrap();
@@ -5427,7 +5483,12 @@ mod tests {
       .unwrap();
     assert_eq!(state.resume_sequence(), None);
 
-    let Some(AttachmentEvent::Output { sequence_end, .. }) = events.recv().await else {
+    let Some(AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Raw,
+      sequence_end,
+      ..
+    }) = events.recv().await
+    else {
       panic!("expected output after incompatible geometry");
     };
     control.acknowledge_output(sequence_end).await.unwrap();
@@ -5463,7 +5524,12 @@ mod tests {
     )
     .await
     .unwrap();
-    let Some(AttachmentEvent::Output { sequence_end, .. }) = events.recv().await else {
+    let Some(AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Raw,
+      sequence_end,
+      ..
+    }) = events.recv().await
+    else {
       panic!("expected output");
     };
     control.acknowledge_output(sequence_end).await.unwrap();
@@ -5489,7 +5555,7 @@ mod tests {
     .unwrap();
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint { .. })
+      Some(AttachmentEvent::Replace { .. })
     ));
     control
       .acknowledge_checkpoint_incompatible(checkpoint.sequence)
@@ -5523,7 +5589,7 @@ mod tests {
     .unwrap();
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint { .. })
+      Some(AttachmentEvent::Replace { .. })
     ));
     control
       .acknowledge_checkpoint(checkpoint.sequence)
@@ -5600,7 +5666,7 @@ mod tests {
       let runner = tokio::spawn(controller.run());
       assert!(matches!(
         next_attachment_event(&mut events).await,
-        AttachmentEvent::Checkpoint { .. }
+        AttachmentEvent::Replace { .. }
       ));
       assert!(
         tokio::time::timeout(
@@ -5629,7 +5695,7 @@ mod tests {
       .unwrap();
       assert!(matches!(
         next_attachment_event(&mut events).await,
-        AttachmentEvent::Output { sequence_start: 5, sequence_end: 8, data }
+        AttachmentEvent::Advance { kind: crate::AdvanceKind::Raw, sequence_start: 5, sequence_end: 8, data }
           if data == [0, 128, 255]
       ));
 
@@ -5658,7 +5724,7 @@ mod tests {
         .unwrap();
       }
       assert!(matches!(next_attachment_event(&mut events).await,
-        AttachmentEvent::HistorySynced { checkpoint, rows: actual, .. } if checkpoint.sequence == 5 && actual == rows));
+        AttachmentEvent::HistoryReady { rows: actual, .. } if actual.as_ref() == rows));
       assert_eq!(control.state().received_sequence(), 8);
       assert_eq!(control.state().resume_sequence(), Some(5));
       control.acknowledge_output(8).await.unwrap();
@@ -5687,7 +5753,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { .. }
+      AttachmentEvent::Replace { .. }
     ));
     control.acknowledge_checkpoint(5).await.unwrap();
     expect_history_request(&mut daemon, "old", 5).await;
@@ -5705,7 +5771,7 @@ mod tests {
     .await
     .unwrap();
     assert!(matches!(next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { history_manifest: Some(manifest), .. } if manifest.snapshot_id == "new"));
+      AttachmentEvent::Replace { history_manifest: Some(manifest), .. } if manifest.snapshot_id == "new"));
     control.acknowledge_checkpoint(5).await.unwrap();
     expect_history_request(&mut daemon, "new", 5).await;
     // A malformed obsolete page must be ignored by identity before decoding.
@@ -5740,7 +5806,7 @@ mod tests {
     .await
     .unwrap();
     assert!(matches!(next_attachment_event(&mut events).await,
-      AttachmentEvent::HistorySynced { snapshot_id, rows, .. } if snapshot_id == "new" && rows == new_rows));
+      AttachmentEvent::HistoryReady { snapshot_id, rows, .. } if snapshot_id == "new" && rows.as_ref() == new_rows));
     assert!(matches!(next_client_message(&mut daemon).await,
       ClientMessage::HistoryReceived { snapshot_id, .. } if snapshot_id == "new"));
     assert!(
@@ -5809,7 +5875,7 @@ mod tests {
     .await
     .unwrap();
     assert!(matches!(next_attachment_event(events).await,
-      AttachmentEvent::Checkpoint { history_manifest: Some(manifest), .. }
+      AttachmentEvent::Replace { history_manifest: Some(manifest), .. }
         if manifest.snapshot_id == snapshot_id && manifest.delta.is_none()));
     control.acknowledge_checkpoint(5).await.unwrap();
     assert_eq!(
@@ -5837,8 +5903,8 @@ mod tests {
     expected_rows: &[TerminalHistoryRow],
   ) {
     assert!(matches!(next_attachment_event(events).await,
-      AttachmentEvent::HistorySynced { snapshot_id, rows, .. }
-        if snapshot_id == expected_id && rows == expected_rows));
+      AttachmentEvent::HistoryReady { snapshot_id, rows, .. }
+        if snapshot_id == expected_id && rows.as_ref() == expected_rows));
     assert_eq!(
       next_client_message(daemon).await,
       ClientMessage::HistoryReceived {
@@ -5879,7 +5945,7 @@ mod tests {
       let runner = tokio::spawn(controller.run());
       assert!(matches!(
         next_attachment_event(&mut events).await,
-        AttachmentEvent::Checkpoint { .. }
+        AttachmentEvent::Replace { .. }
       ));
       control.acknowledge_checkpoint(5).await.unwrap();
       assert_eq!(
@@ -5974,13 +6040,13 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { .. }
+      AttachmentEvent::Replace { .. }
     ));
     control.acknowledge_checkpoint(5).await.unwrap();
     expect_history_request(&mut daemon, "initial", 5).await;
     send_history_page(&mut daemon, "initial", old_bytes.clone()).await;
     assert!(matches!(next_attachment_event(&mut events).await,
-      AttachmentEvent::HistorySynced { rows: actual, .. } if actual == rows));
+      AttachmentEvent::HistoryReady { rows: actual, .. } if actual.as_ref() == rows));
     control.request_checkpoint().await.unwrap();
     assert_eq!(
       next_client_message(&mut daemon).await,
@@ -5991,7 +6057,7 @@ mod tests {
     );
     assert_eq!(
       next_client_message(&mut daemon).await,
-      ClientMessage::RequestCheckpoint
+      ClientMessage::RequestCheckpoint { history_rows: None }
     );
 
     let mut history_hash = initial_hash;
@@ -6057,7 +6123,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { .. }
+      AttachmentEvent::Replace { .. }
     ));
     control.acknowledge_checkpoint(5).await.unwrap();
     expect_history_request(&mut daemon, "expired", 5).await;
@@ -6071,7 +6137,7 @@ mod tests {
     .unwrap();
     assert_eq!(
       next_client_message(&mut daemon).await,
-      ClientMessage::RequestCheckpoint
+      ClientMessage::RequestCheckpoint { history_rows: None }
     );
     assert!(!control.state().leases().input.owned_by_client);
     assert!(!control.state().leases().layout.owned_by_client);
@@ -6090,7 +6156,7 @@ mod tests {
     .unwrap();
     assert!(matches!(
       next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { .. }
+      AttachmentEvent::Replace { .. }
     ));
     control.acknowledge_checkpoint(5).await.unwrap();
     expect_history_request(&mut daemon, "fresh", 5).await;
@@ -6106,7 +6172,7 @@ mod tests {
     .await
     .unwrap();
     assert!(matches!(next_attachment_event(&mut events).await,
-      AttachmentEvent::HistorySynced { snapshot_id, .. } if snapshot_id == "fresh"));
+      AttachmentEvent::HistoryReady { snapshot_id, .. } if snapshot_id == "fresh"));
     drop(daemon);
     runner.await.unwrap().unwrap();
   }
@@ -6124,7 +6190,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { .. }
+      AttachmentEvent::Replace { .. }
     ));
     for nonce in 1..=2 {
       write_frame(
@@ -6166,7 +6232,7 @@ mod tests {
       );
     }
     assert!(matches!(next_attachment_event(&mut events).await,
-      AttachmentEvent::HistorySynced { snapshot_id, rows, .. } if snapshot_id == "empty" && rows.is_empty()));
+      AttachmentEvent::HistoryReady { snapshot_id, rows, .. } if snapshot_id == "empty" && rows.is_empty()));
     assert!(matches!(
       next_attachment_event(&mut events).await,
       AttachmentEvent::SessionEnded { .. }
@@ -6204,7 +6270,8 @@ mod tests {
 
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_end: 1,
         ..
       })
@@ -6227,7 +6294,8 @@ mod tests {
     assert_eq!(control.state().statistics().pending_events, 1);
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_end: 2,
         ..
       })
@@ -6266,7 +6334,7 @@ mod tests {
     let runner = tokio::spawn(controller.run());
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Checkpoint { .. })
+      Some(AttachmentEvent::Replace { .. })
     ));
     control.acknowledge_checkpoint(5).await.unwrap();
     let statistics = control.state().statistics();
@@ -6311,7 +6379,8 @@ mod tests {
     }
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_end: 1,
         ..
       })
@@ -6346,7 +6415,8 @@ mod tests {
     control.acknowledge_output(1).await.unwrap();
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_end: 2,
         ..
       })
@@ -6461,7 +6531,8 @@ mod tests {
 
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_end: 3,
         ..
       })
@@ -6496,7 +6567,8 @@ mod tests {
     control.acknowledge_output(3).await.unwrap();
     assert!(matches!(
       events.recv().await,
-      Some(AttachmentEvent::Output {
+      Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_end: 6,
         ..
       })
@@ -6632,7 +6704,12 @@ mod tests {
     });
 
     for expected_sequence in 1..=OUTPUT_COUNT {
-      let Some(AttachmentEvent::Output { sequence_end, .. }) = events.recv().await else {
+      let Some(AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
+        sequence_end,
+        ..
+      }) = events.recv().await
+      else {
         panic!("fragmented replay ended before sequence {expected_sequence}");
       };
       assert_eq!(sequence_end, expected_sequence);

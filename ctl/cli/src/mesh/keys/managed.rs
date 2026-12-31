@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{Change, Error, Role, State, Trust, View, edit_file, fingerprint, store};
 use crate::mesh::{certificates, identity::digest};
 
-const MARKER: &str = " ctl-mesh-v2:";
+const MARKER: &str = "ctl-mesh-v2:";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,24 +45,32 @@ impl Grant {
     let body = format!("expiry-time=\"{when}\"{ca} {key}");
     let data = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?);
     let checksum = digest(&(&body, &data))?;
-    Ok(format!("{body}{MARKER}{data}.{checksum}"))
+    Ok(format!("{body} {MARKER}{data}.{checksum}"))
   }
 }
 
 // A checksum is an edit detector, not an authorization mechanism. If someone
 // changed options or the key, stop rather than replacing a restricted line.
 fn parse(line: &[u8]) -> Result<Option<(Grant, &str)>, Error> {
-  let Ok(line) = std::str::from_utf8(line) else {
+  // SSH comments can contain arbitrary bytes. Identify the tag before
+  // decoding so that an edited grant cannot be mistaken for an unrelated key.
+  if !line
+    .split(u8::is_ascii_whitespace)
+    .any(|field| field.starts_with(MARKER.as_bytes()))
+  {
     return Ok(None);
-  };
-  let Some((body, tag)) = line.trim_end_matches(['\r', '\n']).rsplit_once(MARKER) else {
-    return Ok(None);
-  };
+  }
   let changed = || {
     Error::Invalid(
       "A mesh authorized_keys entry was edited. Review it on the target before retrying.",
     )
   };
+  let (prefix, tag) = std::str::from_utf8(line)
+    .map_err(|_| changed())?
+    .trim_end_matches(['\r', '\n'])
+    .rsplit_once(MARKER)
+    .ok_or_else(changed)?;
+  let body = prefix.strip_suffix(' ').ok_or_else(changed)?;
   let (data, checksum) = tag.split_once('.').ok_or_else(changed)?;
   if data.len() > 1024 || digest(&(&body, &data))? != checksum {
     return Err(changed());

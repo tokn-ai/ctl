@@ -97,7 +97,9 @@ profile pins one mesh. To add a second group, grant the existing device card
 roles there and import that group's view. Subsequent imports check the saved
 root automatically. The owner can replace roles and tags by repeating `grant`
 with the full desired set. After a rename, send a new card and verify the new
-fingerprint to update the group name for that device.
+fingerprint to update the device name in the group. A change to a member's
+name, tags or roles invalidates existing key grants involving that member
+when targets receive the update. An identical grant leaves the revision intact.
 
 ## Pair and connect
 
@@ -202,7 +204,8 @@ for that revision. `unconfirmed` includes offline imports and updates sent by
 another replica. The display tracks delivery, not live SSH sessions. Receiving
 a revision removes matching managed keys whose controller, target or approver
 membership changed. If a tagged entry was edited, inspect it locally and
-retry the update. To withdraw one key without removing a member, an approver
+retry the update. Removing the mesh marker makes a key unmanaged. Check
+such entries manually. To withdraw one key without removing a member, an approver
 can run `ctl mesh revoke prod "$LAPTOP_ID" --group work --fingerprint "$KEY_PIN"`.
 
 **Offline limits.** A disconnected machine uses its last accepted policy.

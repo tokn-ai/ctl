@@ -6,7 +6,7 @@ use super::{Error, Request, State, certificates, input, json, keys::Change, poli
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Command {
-  /// Make an Ed25519 enrollment request. Print JSON or send it to a paired router.
+  /// Make an Ed25519 enrollment request. Print JSON or send it for review.
   Request {
     /// Destination machine ID or known name.
     machine: String,
@@ -14,7 +14,7 @@ pub(crate) enum Command {
     public_key: PathBuf,
     #[arg(long)]
     group: Option<String>,
-    /// Leave the request for review on this router.
+    /// Send to a paired approver in signed mode, or a router in unsigned mode.
     #[arg(long)]
     via: Option<String>,
   },

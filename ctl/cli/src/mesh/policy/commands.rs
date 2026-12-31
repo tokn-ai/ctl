@@ -11,11 +11,17 @@ pub(crate) enum Command {
   /// Print this profile's signed public device card. Verify its fingerprint separately.
   Identity,
   /// Start a signed mesh and save a new private recovery key for offline storage.
+  ///
+  /// This replaces unsigned peers, pairings and pending requests. Saved hosts
+  /// and installed SSH keys remain. Revoke old grants before switching.
   Create {
     #[arg(long, value_name = "NEW_FILE")]
     recovery_key: PathBuf,
   },
   /// Replace the owner and reset all memberships using the offline recovery key.
+  ///
+  /// On an unsigned profile, recovery replaces local peers, pairings and pending
+  /// requests. Deliver the new signed views to each remaining device.
   Recover {
     #[arg(long)]
     recovery_key: PathBuf,
@@ -24,6 +30,9 @@ pub(crate) enum Command {
     epoch: u64,
   },
   /// Admit a device or replace its roles and tags in one group (owner only).
+  ///
+  /// Supply all roles and tags. Changing the signed name, roles or tags withdraws
+  /// the member's previous SSH grants when targets receive the new revision.
   Grant {
     group: String,
     /// Signed device card file, - for stdin, or self for the owner.
@@ -44,7 +53,8 @@ pub(crate) enum Command {
   },
 }
 
-fn display(trust: &Trust, as_json: bool) -> Result<(), Error> {
+fn display(state: &State, as_json: bool) -> Result<(), Error> {
+  let trust = state.trust()?;
   let authority = &trust.authority.data;
   let fingerprint = authority.pin()?;
   let groups = trust
@@ -62,7 +72,7 @@ fn display(trust: &Trust, as_json: bool) -> Result<(), Error> {
   if as_json {
     return json(&json!({
       "fingerprint":fingerprint, "epoch":authority.epoch,
-      "owner":authority.owner.machine, "local":trust.device.machine,
+      "owner":authority.owner.machine, "local":state.local,
       "groups":groups,
     }));
   }
@@ -111,7 +121,7 @@ fn display(trust: &Trust, as_json: bool) -> Result<(), Error> {
 fn save(state: &State, trust: Trust) -> Result<(), Error> {
   let next = state.with_trust(trust)?;
   store::save(Some(state), &next)?;
-  display(next.trust()?, false)
+  display(&next, false)
 }
 
 fn grant(
@@ -154,7 +164,7 @@ fn grant(
       return Err(Error::Identity);
     }
     if old.device == member.device && old.roles == member.roles && old.tags == member.tags {
-      return display(&trust, false);
+      return display(state, false);
     }
   }
   members.retain(|m| m.id() != member.id());
@@ -230,6 +240,6 @@ pub fn run(state: &State, command: Command) -> Result<(), Error> {
       );
       Ok(())
     }
-    Command::Groups { json } => display(state.trust()?, json),
+    Command::Groups { json } => display(state, json),
   }
 }

@@ -239,8 +239,9 @@ fn overlapping_groups_do_not_combine_roles_and_partial_views_are_rejected() {
     &[request.as_slice(), &["--group", "work"]].concat(),
     "policy",
   );
-  let permitted = laptop.ok(&[request.as_slice(), &["--group", "home"]].concat());
-  assert!(permitted.contains("home"));
+  let permitted: Value =
+    serde_json::from_str(&laptop.ok(&[request.as_slice(), &["--group", "home"]].concat())).unwrap();
+  assert_eq!(permitted["proof"]["group"], "home");
   assert!(
     laptop.list()["peers"]
       .as_array()
@@ -248,13 +249,30 @@ fn overlapping_groups_do_not_combine_roles_and_partial_views_are_rejected() {
       .iter()
       .all(|p| p["machine"]["name"] != "db")
   );
-  assert!(!permitted.contains("work"));
   laptop.ok(&["mesh", "forget", "peer"]);
   assert_eq!(laptop.list()["peers"].as_array().unwrap().len(), 2);
   laptop.fails(
     &["mesh", "approve", "peer", "unsigned"],
     "Invalid mesh JSON",
   );
+}
+
+#[test]
+fn a_local_rename_is_visible_before_the_owner_updates_the_signed_name() {
+  let (owner, _) = device("owner");
+  let (laptop, id) = device("laptop");
+  let pin = owner.create();
+  owner.grant("work", &laptop, "control");
+  laptop.import(&owner.export("work", &id), &pin);
+  laptop.ok(&["mesh", "rename", "notebook"]);
+  let before = laptop.groups();
+  assert_eq!(before["local"], laptop.list()["local"]);
+  let signed_name =
+    |data: &Value| data["groups"][0]["members"][0]["device"]["machine"]["name"].clone();
+  assert_eq!(signed_name(&before), "laptop");
+  owner.grant("work", &laptop, "control");
+  laptop.import(&owner.export("work", &id), &pin);
+  assert_eq!(signed_name(&laptop.groups()), "notebook");
 }
 
 #[test]

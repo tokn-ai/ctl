@@ -70,12 +70,15 @@ pub(super) enum Command {
     recipient: Option<Uuid>,
   },
   /// Import a signed update, or a legacy directory. Pin the mesh fingerprint on first join.
+  ///
+  /// Joining a signed mesh replaces unsigned peers, pairings and pending requests.
+  /// Saved hosts and installed SSH keys remain. Revoke old grants before switching.
   Import {
     file: PathBuf,
     #[arg(long, value_name = "SHA256:...")]
     trust: Option<String>,
   },
-  /// Forget a peer and its routes on this machine. Installed keys remain.
+  /// Clear a local pairing and pending requests. Signed members and installed keys remain.
   Forget { machine: String },
   /// Show the selected local SSH route without logging in.
   Route {

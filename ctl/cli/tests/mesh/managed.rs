@@ -423,22 +423,31 @@ fn restricted_keys_and_edited_grants_are_never_silently_replaced() {
   assert_eq!(fs::read_to_string(&path).unwrap(), restricted);
   fs::write(&path, b"").unwrap();
   mesh.approve(&key);
-  let edited = format!("no-pty,{}", fs::read_to_string(&path).unwrap());
-  fs::write(&path, &edited).unwrap();
+  let original = fs::read_to_string(&path).unwrap();
   mesh.owner.ok(&["mesh", "remove", "work", &mesh.laptop_id]);
   mesh
     .router
     .import(&mesh.owner.export("work", &mesh.router_id), &mesh.pin);
-  assert!(
-    !mesh
+  for edited in [
+    format!("no-pty,{original}").into_bytes(),
+    [original.trim_end().as_bytes(), b" comment \xff\n"].concat(),
+    original
+      .replace(" ctl-mesh-v2:", "\tctl-mesh-v2:")
+      .into_bytes(),
+  ] {
+    fs::write(&path, &edited).unwrap();
+    let result = mesh
       .router
-      .remote(&mesh.server, &["mesh", "sync", "prod", "--push"])
-      .status
-      .success()
-  );
-  assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-  assert_eq!(
-    mesh.router.groups()["groups"][0]["confirmed"],
-    serde_json::json!([])
-  );
+      .remote(&mesh.server, &["mesh", "sync", "prod", "--push"]);
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("was edited"));
+    assert_eq!(fs::read(&path).unwrap(), edited);
+    assert_eq!(
+      mesh.router.groups()["groups"][0]["confirmed"],
+      serde_json::json!([])
+    );
+  }
+  fs::write(&path, original).unwrap();
+  mesh.update();
+  assert_eq!(fs::read(&path).unwrap(), b"");
 }

@@ -310,13 +310,20 @@ hosts automatically. Renaming a host or changing methods preserves session,
 tab, task, and port-forward ownership through the stable `host_id`.
 Existing WebView host settings migrate automatically after a successful disk write.
 
-**Tailscale · Virtual** lists online devices discovered from the installed Tailscale
-client in Add host, Connect host, New shell, and Add existing session. Discovery
+**Tailscale · Virtual** lists online devices from the installed Tailscale client
+and connected local Tailscale VPNs in Add host, Connect host, New shell, and
+Add existing session. Managed devices show the saved VPN name. Select one and
+choose the SSH user to connect through that VPN automatically. On Windows, a
+managed container in WSL works without a separate Windows Tailscale installation.
+Connecting or disconnecting a local profile refreshes the device list. Discovery
 does not block workspace startup, contact remote SSH servers, or save discovered
 definitions. A device enters the sidebar after connection or when it has remembered
 work; naming/saving it through Add host or customizing Host settings creates a
 saved definition. Each Add host opening refreshes discovery and hides stale
-Tailscale suggestions while loading. Refresh sessions also refreshes devices.
+Tailscale suggestions while loading. If a refresh starts while you enter SSH
+settings, Add host keeps your choices and checks the device before connecting.
+It uses the latest address only if the same device is online through the
+selected VPN. Press Escape to cancel. Refresh sessions also refreshes devices.
 Saved hosts and remembered work remain available when devices go offline. Online/Offline
 details describe Tailscale presence, separately from the host's SSH connection status.
 
@@ -332,8 +339,10 @@ unavailable until discovery finds it again. On restart, only tabs and forwards
 that depend on a missing device wait for its first lookup. This includes linked
 SSH hops. A previously attached tab can reattach only through a verified,
 connected host with the same route. If a device is still missing, check the
-installed Tailscale client and tailnet, refresh hosts, then reconnect explicitly.
-Signing in to a container VPN does not sign in this client.
+device's original VPN or installed Tailscale client, refresh hosts, then
+reconnect explicitly. Managed discovery requires `ctld 1.5.23` and only
+queries the local daemon. It never starts a VPN, opens an SSH connection, or
+signs in to the installed client.
 Connections use ordinary SSH over the
 tailnet, including the usual SSH user/config and credential settings; browser
 approval for Tailscale SSH check mode is a separate follow-up.

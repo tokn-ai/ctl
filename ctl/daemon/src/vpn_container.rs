@@ -9,6 +9,7 @@ use std::time::Duration;
 use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnState, VpnStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, interval, sleep, timeout, timeout_at};
 
@@ -22,6 +23,9 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 const INITIAL_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 // Keep the entire discovery pass inside the client's five-second request deadline.
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(3);
+// An active WSL engine is already selected. Allow for the Windows process
+// launches while remaining inside the broker's 4.75s discovery deadline.
+const WSL_LEASE_INVENTORY_TIMEOUT: Duration = Duration::from_millis(4250);
 const MAX_CONTAINERS: usize = 128;
 const INSPECT_CONCURRENCY: usize = 16;
 pub(super) const PROTOCOL: &str = "1";
@@ -409,21 +413,86 @@ pub(super) struct Inventory<T> {
   pub incomplete: bool,
 }
 
+async fn inspect_for_inventory<T, F: Future<Output = T>>(
+  engine: ContainerEngine,
+  id: String,
+  listed: Option<oneshot::Receiver<()>>,
+  observe: fn(ContainerDescriptor) -> F,
+) -> io::Result<Option<T>> {
+  let inspection = inspect_named(&engine, &id);
+  let container = if let Some(listed) = listed {
+    // Only an ID confirmed by the owner-scoped list may reach a health
+    // probe. Hold even inspection errors until confirmed, so a removed
+    // container cannot mark a healthy inventory incomplete.
+    let Ok(((), result)) = tokio::try_join!(listed, async { Ok(inspection.await) }) else {
+      return Ok(None);
+    };
+    result?
+  } else {
+    inspection.await?
+  };
+  match container {
+    Some(container) => Ok(Some(observe(container).await)),
+    None => Ok(None),
+  }
+}
+
 /// Inspect and check each container in the same worker so a single slow
 /// inspection cannot hold back all of the other providers' readiness probes.
 pub(super) async fn list<T, F>(
   engine: &ContainerEngine,
+  local: &[VpnStatus],
   observe: fn(ContainerDescriptor) -> F,
 ) -> io::Result<Inventory<T>>
 where
   T: Send + 'static,
   F: Future<Output = T> + Send + 'static,
 {
-  let deadline = Instant::now() + INVENTORY_TIMEOUT;
-  let ids = timeout_at(deadline, inventory_ids(engine))
+  let mut active = JoinSet::new();
+  let mut started = HashMap::new();
+  if engine.is_wsl() {
+    // WSL startup is expensive. We already have immutable IDs for this
+    // daemon's leases, so inspect them while the owner-scoped list runs.
+    for id in local
+      .iter()
+      .filter(|status| {
+        status.locally_connected == Some(true) && status.state == VpnState::Connected
+      })
+      .filter_map(|status| status.container_id.as_deref())
+      .filter(|id| immutable_id(id))
+      .take(INSPECT_CONCURRENCY)
+    {
+      started.entry(id).or_insert_with(|| {
+        let (send, listed) = oneshot::channel();
+        active.spawn(inspect_for_inventory(
+          engine.clone(),
+          id.to_owned(),
+          Some(listed),
+          observe,
+        ));
+        send
+      });
+    }
+  }
+  let deadline = Instant::now()
+    + if started.is_empty() {
+      INVENTORY_TIMEOUT
+    } else {
+      WSL_LEASE_INVENTORY_TIMEOUT
+    };
+  let mut ids = timeout_at(deadline, inventory_ids(engine))
     .await
     .map_err(|_| io::Error::other("VPN discovery timed out. Check the container engine."))??;
-  let mut active = JoinSet::new();
+  ids.retain(|id| {
+    if let Some(confirmation) = started.remove(id.as_str()) {
+      let _ = confirmation.send(());
+      false
+    } else {
+      true
+    }
+  });
+  // Cancel speculative inspections for IDs absent from the fresh listing.
+  drop(started);
   let mut pending = ids.into_iter();
   let mut inventory = Inventory {
     items: Vec::new(),
@@ -434,14 +503,7 @@ where
       let Some(id) = pending.next() else {
         break;
       };
-      let engine = engine.clone();
-      active.spawn(async move {
-        match inspect_named(&engine, &id).await {
-          Ok(Some(container)) => Ok(Some(observe(container).await)),
-          Ok(None) => Ok(None),
-          Err(error) => Err(error),
-        }
-      });
+      active.spawn(inspect_for_inventory(engine.clone(), id, None, observe));
     }
     let Ok(next) = timeout_at(deadline, active.join_next()).await else {
       // Dropping the set cancels any unfinished engine commands.

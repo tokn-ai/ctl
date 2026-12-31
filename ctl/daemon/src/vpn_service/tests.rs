@@ -131,6 +131,7 @@ struct FakeLease {
   probe: Arc<Probe>,
   exit: oneshot::Receiver<()>,
   status: VpnStatus,
+  source: Option<tailscale::PeerSource>,
 }
 
 impl FakeLease {
@@ -140,6 +141,7 @@ impl FakeLease {
       Self {
         probe: Arc::clone(probe),
         exit: receiver,
+        source: None,
         status: VpnStatus {
           running: true,
           endpoint: Some("socks5h://127.0.0.1:54321".to_owned()),
@@ -154,6 +156,10 @@ impl FakeLease {
 }
 
 impl Lease for FakeLease {
+  fn tailscale_source(&self) -> Option<tailscale::PeerSource> {
+    self.source.clone()
+  }
+
   fn status(&self) -> VpnStatus {
     self.status.clone()
   }

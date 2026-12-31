@@ -5,6 +5,7 @@ import type {
   WorkspaceHost,
 } from "../../lib/types";
 import { translate } from "../i18n/messages";
+import { localVpnConnectionId } from "./sshRoute";
 
 const TAILSCALE_PREFIX = "tailscale:";
 
@@ -44,7 +45,7 @@ export function resolveTailscaleMethod(
   unavailable = TAILSCALE_UNAVAILABLE,
 ): WorkspaceConnectionMethod {
   const { unavailable: _unavailable, hostname: _hostname, ...target } = method.target;
-  if (!device) return {
+  if (!device || (device.vpn_connection_id && device.vpn_connection_id !== localVpnConnectionId(method.target))) return {
     ...method,
     target: { ...method.target, unavailable },
   };
@@ -62,7 +63,10 @@ export function resolveTailscaleMethod(
 }
 
 export function projectedTailscaleHost(device: TailscaleDevice): WorkspaceHost {
-  const target: SshConnectionTarget = { kind: "ssh", destination: device.name };
+  const target: SshConnectionTarget = {
+    kind: "ssh", destination: device.name,
+    ...(device.vpn_connection_id ? { vpn_connection_id: device.vpn_connection_id } : {}),
+  };
   return {
     host_id: tailscaleHostId(device.node_id),
     name: device.name,
@@ -73,6 +77,7 @@ export function projectedTailscaleHost(device: TailscaleDevice): WorkspaceHost {
       method_id: "tailscale",
       name: "Tailscale",
       tailscale_node_id: device.node_id,
+      ...(device.vpn_connection_id ? { use_ssh_config_master: false } : {}),
       target,
     }, device)],
   };
@@ -86,5 +91,6 @@ export function tailscaleTarget(device: TailscaleDevice): SshConnectionTarget {
     host_name: host.name,
     method_id: "tailscale",
     tailscale_node_id: device.node_id,
+    ...(device.vpn_connection_id ? { use_ssh_config_master: false } : {}),
   };
 }

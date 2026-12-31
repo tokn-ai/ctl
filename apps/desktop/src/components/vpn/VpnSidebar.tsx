@@ -46,7 +46,11 @@ export function VpnSidebar({ model, hosts, gateways, forwards, tabs, reveal, on_
   const assigned_ids = new Set([...saved, ...model.statuses.map(vpnRuntimeId)]);
   const detached_errors = [...model.action_errors].filter(([vpn_id]) => !assigned_ids.has(vpn_id));
   const refreshing = model.catalog_loading || model.status_loading;
+  const refresh = () => void model.refresh();
   const monitoring_errors = [...new Set([model.status_error, ...model.discovery_warnings, model.catalog_error].filter((message): message is string => Boolean(message)))];
+  const monitoring_details = monitoring_errors.map((message) => <p key={message}>{message}</p>);
+  const inventory_warning = rows.length > 0 && model.discovery_warnings.length > 0 &&
+    !model.status_stale && !model.status_error && !model.catalog_error;
   const monitoring_title = model.status_error || model.status_stale || model.discovery_warnings.length > 0 && model.statuses.length === 0
     ? t("vpn.sidebar_unavailable") : model.discovery_warnings.length > 0 ? t("vpn.sidebar_partial")
       : model.catalog_loaded ? t("vpn.sidebar_could_not_refresh") : t("vpn.sidebar_saved_unavailable");
@@ -56,7 +60,7 @@ export function VpnSidebar({ model, hosts, gateways, forwards, tabs, reveal, on_
       <aside className="vpn-sidebar" aria-label={t("vpn.connections")} onKeyDownCapture={guardButtonPress}>
         <header className="sidebar-header">
           <strong>{t("vpn.connections")} <span className="vpn-count">{intl.formatNumber(rows.length)}</span></strong>
-          <button className="icon-button" type="button" onClick={() => void model.refresh()} disabled={refreshing} aria-label={t("vpn.refresh")} title={t("vpn.refresh")}>
+          <button className="icon-button" type="button" onClick={refresh} disabled={refreshing} aria-label={t("vpn.refresh")} title={t("vpn.refresh")}>
             <Icon name="refresh" class_name={refreshing ? "vpn-refreshing" : undefined} />
           </button>
           <button className="icon-button" type="button" onClick={model.addConnection} disabled={!model.catalog_loaded || model.profile_busy} aria-label={t("vpn.add_connection")} title={t("vpn.add_connection")}>
@@ -72,9 +76,9 @@ export function VpnSidebar({ model, hosts, gateways, forwards, tabs, reveal, on_
           {model.status_loaded && !model.supports_multiple ? (
             <p className="vpn-notice">{t("vpn.multiple_requires_update")}</p>
           ) : null}
-          {monitoring_errors.length > 0 || model.status_stale ? <InlineFeedback severity="warning" action={{ label: t("vpn.retry_check"), on_click: () => void model.refresh(), disabled: refreshing }}>
+          {!inventory_warning && (monitoring_errors.length > 0 || model.status_stale) ? <InlineFeedback severity="warning" action={{ label: t("vpn.retry_check"), on_click: refresh, disabled: refreshing }}>
             <strong>{monitoring_title}</strong>
-            {monitoring_errors.map((message) => <p key={message}>{message}</p>)}
+            {monitoring_details}
             {model.catalog_loaded && !model.catalog_error ? <p>{t("vpn.offline_add")}</p> : null}
             {model.catalog_error && model.catalog_loaded ? <p>{t("vpn.saved_previous")}</p> : null}
           </InlineFeedback> : null}
@@ -108,6 +112,13 @@ export function VpnSidebar({ model, hosts, gateways, forwards, tabs, reveal, on_
         </div>
         <div className="vpn-inspector" ref={setInspector} />
         <footer className="vpn-footer">
+          {inventory_warning ? <InlineFeedback severity="warning">
+            <details>
+              <summary>{monitoring_title}</summary>
+              {monitoring_details}
+              <button type="button" onClick={refresh} disabled={refreshing}>{t("vpn.retry_check")}</button>
+            </details>
+          </InlineFeedback> : null}
           <small>{model.last_checked_at === null ? t("vpn.unchecked") : t("vpn.check_time", { stale: String(model.status_stale), time: intl.formatTime(model.last_checked_at, { hour: "2-digit", minute: "2-digit" }) })}</small>
         </footer>
       </aside>

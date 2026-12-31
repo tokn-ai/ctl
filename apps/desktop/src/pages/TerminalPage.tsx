@@ -43,7 +43,7 @@ import { useHostConnections } from "../features/workspace/useHostConnections";
 import { usePortControls } from "../features/portForwarding/usePortControls";
 import { usePortForwarding } from "../features/portForwarding/usePortForwarding";
 import { useVpn } from "../features/vpn/useVpn";
-import { vpnActivity } from "../features/vpn/status";
+import { vpnActivity, vpnLocalState, vpnRouteReady } from "../features/vpn/status";
 import { VpnSidebar } from "../components/vpn/VpnSidebar";
 import {
   recoverRemoteHost,
@@ -507,6 +507,19 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
   const vpn = useVpn(workspace.ready && !workspace.closing,
     sidebar_visible && !focus_requested && workspace.sidebar_view === "vpn");
   const vpn_activity = vpnActivity(vpn.statuses, vpn.uncertain_ids, vpn.discovery_warnings);
+  // Re-read peers on lease changes, without polling every container for a
+  // full peer list at the sidebar's status refresh frequency.
+  const tailnets = JSON.stringify(vpn.statuses.flatMap((status) =>
+    status.provider === "tailscale" && vpnLocalState(status) === "connected" && vpnRouteReady(status)
+      && vpn.connections.some((profile) => profile.connection_id === status.connection_id)
+      ? [[status.connection_id, status.container_id]] : []).sort());
+  const lastTailnets = useRef<string | null>(null);
+  useEffect(() => {
+    if (!workspace.ready || workspace.closing || !vpn.status_loaded || vpn.status_stale) return;
+    const previous = lastTailnets.current;
+    lastTailnets.current = tailnets;
+    if (previous !== null && previous !== tailnets) void workspace.refreshHostDiscovery();
+  }, [tailnets, vpn.status_loaded, vpn.status_stale, workspace.ready, workspace.closing, workspace.refreshHostDiscovery]);
   const credential_targets = useMemo(
     () => credentialTargets(workspace.hosts, workspace.ssh_gateways),
     [workspace.hosts, workspace.ssh_gateways],
@@ -3085,6 +3098,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             suggestions={hostSuggestions}
             tailscaleDevices={tailscaleDevices}
             discoveryLoading={workspace.discoveryLoading}
+            discoveryFailed={workspace.tailscaleState === "error"}
             warning={discoveryWarning}
             gateways={workspace.ssh_gateways}
             hosts={workspace.hosts}
@@ -3116,6 +3130,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
         ) : methodDraft ? (
           <SshHostFlow
             suggestions={hostSuggestions}
+            tailscaleDevices={tailscaleDevices}
             warning={discoveryWarning}
             gateways={workspace.ssh_gateways}
             hosts={workspace.hosts}

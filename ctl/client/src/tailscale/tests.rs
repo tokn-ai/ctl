@@ -29,14 +29,14 @@ fn parses_stable_ids_and_offline_peers_without_using_map_keys_as_identity() {
   assert_eq!(discovery.warnings, Vec::<String>::new());
   assert_eq!(
     discovery.devices,
-    vec![TailscaleDevice {
+    vec![TailscaleDevice::from(Peer {
       node_id: "n-stable".into(),
       name: "work station".into(),
       dns_name: Some("work-station.example.ts.net".into()),
       addresses: vec!["100.100.1.2".into(), "fd7a:115c:a1e0::2".into()],
       online: Some(false),
       os: Some("linux".into()),
-    }],
+    })],
   );
 }
 
@@ -105,7 +105,10 @@ fn unsafe_dns_and_display_values_fall_back_to_valid_ip() {
   input["DNSName"] = json!("-oProxyCommand=evil");
   input["OS"] = json!("linux\nescape");
   input["TailscaleIPs"] = json!(["not an ip", "0.0.0.0", "::1", "224.0.0.1", "100.100.1.2"]);
-  let device = parse_peer(&input).unwrap();
+  let device = running_peers(&running(json!({"peer": input})))
+    .unwrap()
+    .peers
+    .remove(0);
   assert_eq!(device.name, "100.100.1.2");
   assert_eq!(device.dns_name, None);
   assert_eq!(device.os, None);

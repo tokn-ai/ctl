@@ -15,6 +15,7 @@ pub mod remote_vpn;
 pub mod resolver;
 #[cfg(unix)]
 pub mod stdio;
+pub mod tailscale;
 pub mod vpn;
 mod vpn_config;
 #[cfg(any(windows, test))]
@@ -223,7 +224,7 @@ fn register_provider(provider: DaemonProvider) -> io::Result<()> {
 }
 
 /// Internal evolution counter; advancing it alone does not publish a contract.
-pub const PROTOCOL_BUILD: u16 = 22;
+pub const PROTOCOL_BUILD: u16 = 23;
 pub const CONTRACT_V1_0_12: ProtocolVersion = ProtocolVersion::new(1, 0, 12);
 pub const CONTRACT_V1_1_13: ProtocolVersion = ProtocolVersion::new(1, 1, 13);
 pub const CONTRACT_V1_1_14: ProtocolVersion = ProtocolVersion::new(1, 1, 14);
@@ -235,7 +236,8 @@ pub const CONTRACT_V1_3_19: ProtocolVersion = ProtocolVersion::new(1, 3, 19);
 pub const CONTRACT_V1_3_20: ProtocolVersion = ProtocolVersion::new(1, 3, 20);
 pub const CONTRACT_V1_4_21: ProtocolVersion = ProtocolVersion::new(1, 4, 21);
 pub const CONTRACT_V1_5_22: ProtocolVersion = ProtocolVersion::new(1, 5, 22);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_5_22;
+pub const CONTRACT_V1_5_23: ProtocolVersion = ProtocolVersion::new(1, 5, 23);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_5_23;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_12,
   CONTRACT_V1_1_13,
@@ -248,6 +250,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_3_20,
   CONTRACT_V1_4_21,
   CONTRACT_V1_5_22,
+  CONTRACT_V1_5_23,
 ];
 
 #[must_use]
@@ -799,6 +802,8 @@ pub enum ClientMessage {
     connection: VpnConnection,
   },
   VpnStatus,
+  /// Read peers of this daemon's active local Tailscale leases without starting a VPN.
+  ListTailscalePeers,
   StopVpn,
   StopVpnById {
     vpn_id: String,
@@ -855,6 +860,14 @@ pub enum ServerMessage {
     snapshot: Option<VpnSnapshot>,
   },
   VpnIdentityForgotten,
+  /// Bounded batches, followed by exactly one `TailscalePeersComplete`.
+  TailscalePeers {
+    connection_id: String,
+    peers: Vec<tailscale::Peer>,
+  },
+  TailscalePeersComplete {
+    incomplete: bool,
+  },
   Error {
     code: String,
     message: String,

@@ -2,9 +2,9 @@ use super::{
   Guide,
   catalog::{Group, Page},
 };
-use crate::render::{Frame, fit};
+use crate::render::{Frame, fit, wrap};
 use crossterm::event::KeyCode;
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 enum Line {
   Space,
@@ -59,6 +59,13 @@ impl Layout {
           let column = &mut layout.columns[if split { side } else { 0 }];
           layout.matches += group.append(column, layout.width, page, &query);
         }
+      }
+    }
+    // Prefer a complete guide over blank separators on a standard 80×24
+    // terminal. Smaller views still scroll through the same entries.
+    for lines in &mut layout.columns {
+      if split && lines.len() > layout.height {
+        lines.retain(|line| !matches!(line, Line::Space));
       }
     }
     layout
@@ -162,22 +169,6 @@ impl Group {
     }
     entries.len()
   }
-}
-
-fn wrap(text: &str, width: usize) -> (&str, &str) {
-  let mut used = 0;
-  for (i, ch) in text.char_indices() {
-    used += ch.width().unwrap_or(0);
-    if i > 0 && used > width {
-      let end = if ch == ' ' {
-        i
-      } else {
-        text[..i].rfind(' ').unwrap_or(i)
-      };
-      return (&text[..end], text[end..].trim_start());
-    }
-  }
-  (text, "")
 }
 
 const FIRST_TAB: usize = 14;

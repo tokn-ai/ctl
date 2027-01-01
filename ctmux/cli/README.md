@@ -22,6 +22,9 @@ Install `ctl-cli` beside `ctmux` to include saved hosts. With `-S PATH` or
 without the companion `ctl` binary, the workspace uses the local endpoint.
 Press **Enter** to connect or open a session, **/** to search, **+** to
 create, and **Ctrl+B d** to return from a focused terminal.
+Press **Space** on a row or **Ctrl+B** then **Space** in a terminal to
+[search actions](../../apps/tui/README.md#actions). To rename a session,
+type `rename`, press **Enter**, edit the name and press **Enter** again.
 
 `ctmux ls` shows how many client processes are viewing each session.
 `ctmux clients [SESSION]` lists their reported application and device names
@@ -63,10 +66,11 @@ no sessions exist. `--socket PATH` and `--prefix Ctrl+a` still apply; resume
 cannot be combined with another subcommand. Over SSH, use
 `ctl -H HOST ctmux --resume`.
 
-Inside the TUI, Ctrl+B then s opens the session manager. Enter attaches, `n`
-creates, `r` renames, and `x` confirms whole-session termination. Leave a new
-name blank and press Enter for an automatic name such as `session-1`. Ctrl+B
-then d detaches while work keeps running. Rename requires ctmuxd 1.1.20.
+Inside the TUI, Ctrl+B then s opens the session manager. Space shows actions,
+Enter attaches, `n` creates, `r` renames, and `x` followed by `y` terminates
+the whole session. Leave a new name blank and press Enter for an automatic
+name such as `session-1`. Ctrl+B then d detaches while work keeps running.
+Rename requires ctmuxd 1.1.20.
 
 Mouse selection keeps its position by default; press `y`, Enter, Alt+W, or
 Ctrl+W to copy. Configure copying on release and what follows a copy in

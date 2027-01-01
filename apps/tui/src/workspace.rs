@@ -10,15 +10,27 @@ use self::{
   overview::{Action, Overview, Target},
 };
 use crate::{
-  Result, Settings, TerminalInteraction, Transport, app::App, deadline::ConnectionMode,
-  input::parse_prefix, render::Renderer, run_terminal, shutdown_signal, terminal::Terminal,
+  Result, Settings, TerminalInteraction, Transport,
+  app::{App, SessionEdit, SessionTarget},
+  deadline::ConnectionMode,
+  input::parse_prefix,
+  render::Renderer,
+  run_terminal, shutdown_signal,
+  terminal::Terminal,
 };
-use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
+use std::{
+  future::{Future, pending},
+  path::PathBuf,
+  pin::Pin,
+  time::Duration,
+};
 use tokio::time::{Instant, sleep_until};
-pub(crate) use view::focus_line;
+pub(crate) use view::{directory, focus_line};
 
 type Endpoint<'a> = Box<dyn Transport + Send + 'a>;
 type Resolve<'a> = Pin<Box<dyn Future<Output = Result<Endpoint<'a>>> + Send + 'a>>;
+type EditResult = (usize, SessionTarget, SessionEdit, Result<()>);
+type PendingEdit<'a> = Pin<Box<dyn Future<Output = EditResult> + 'a>>;
 
 /// A display name and a lazy route to a host. Resolve saved routes only on
 /// explicit selection, before starting the raw terminal input reader.
@@ -86,7 +98,8 @@ impl Workspace<'_> {
     let mut action = Action::Connect(0);
     loop {
       let index = match &action {
-        Action::Connect(i) | Action::New(i, _) | Action::Open(i, _) => *i,
+        Action::Connect(i) | Action::New(i, _) | Action::Open(i, _) | Action::Split(i, ..) => *i,
+        Action::Edit(..) => unreachable!("edits stay in the overview"),
         Action::Quit => return Ok(()),
       };
       if matches!(action, Action::Connect(_)) || !self.hosts[index].ready() {
@@ -163,13 +176,31 @@ impl Workspace<'_> {
     let mut dirty = true;
     let mut draw_at = Instant::now();
     let mut check_at = draw_at;
+    let mut edit: PendingEdit<'_> = Box::pin(pending());
     let action = loop {
       tokio::select! {
         event = events.recv() => {
           let Some(event) = event else { break Action::Quit };
-          if let Some(action) = self.overview.event(&mut self.hosts, event?) {
-            break action;
+          match self.overview.event(&mut self.hosts, event?) {
+            Some(Action::Edit(index, target, change)) => {
+              let transport = self.transports[index].as_deref().expect("connected host");
+              let mut app = App::new(PathBuf::new(), false, self.overview.prefix.clone());
+              app.transport = Some(transport);
+              // Keep the terminal reader, subscriptions and resize handling
+              // alive. The dialog consumes input until this one request ends.
+              edit = Box::pin(async move {
+                let result = app.edit_workspace_session(&target, &change).await;
+                (index, target, change, result)
+              });
+            }
+            Some(action) => break action,
+            None => {}
           }
+          dirty = true;
+        }
+        result = &mut edit => {
+          edit = Box::pin(pending());
+          self.overview.finish_edit(&mut self.hosts, result);
           dirty = true;
         }
         () = next_update(&mut self.hosts, &mut self.next) => dirty = true,
@@ -219,7 +250,7 @@ impl Workspace<'_> {
     app.workspace_host = Some(self.hosts[index].name.clone());
     app.selection_settings = self.settings.selection;
     let preferred = match &action {
-      Action::Open(_, id) => self.hosts[index]
+      Action::Open(_, id) | Action::Split(_, id, _) => self.hosts[index]
         .inventory
         .sessions
         .get(id)
@@ -229,13 +260,14 @@ impl Workspace<'_> {
     };
     let result = {
       let session = async {
-        match action {
-          Action::Open(_, id) => {
-            app
-              .open_workspace_session(&id, preferred.as_deref())
-              .await?;
+        match &action {
+          Action::Open(_, id) | Action::Split(_, id, _) => {
+            app.open_workspace_session(id, preferred.as_deref()).await?;
+            if let Action::Split(_, _, axis) = action {
+              app.split(axis).await?;
+            }
           }
-          Action::New(_, name) => app.create_named(name).await?,
+          Action::New(_, name) => app.create_named(name.clone()).await?,
           _ => unreachable!("focus requires a session"),
         }
         run_terminal(&mut app).await

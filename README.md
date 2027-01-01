@@ -501,8 +501,10 @@ requirements and release asset contract.
 Run `ctmux workspace` or `ctl workspace` to see local sessions and saved hosts
 in one [workspace](apps/tui/README.md#workspace). Press **Tab** to move between
 hosts, **Enter** to connect or open a session, **/** to search and **+** to
-create a session. **Ctrl+B d** returns to the overview. Press **?** there
-to search shortcuts or **q** to quit.
+create a session. Press **Space** on a row or **Ctrl+B** then **Space** in a
+terminal to [find actions](apps/tui/README.md#actions) such as renaming a
+session. **Ctrl+B d** returns to the overview. Press **?** there to search
+shortcuts or **q** to quit.
 
 Open a new persistent session in the TUI, or create one detached for scripts:
 

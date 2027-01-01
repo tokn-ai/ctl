@@ -87,6 +87,7 @@ previous host's session list live.
 | Tab / Shift+Tab | Jump between host headings |
 | ! | Jump to the next session with an approval request, question or error, including in a folded host |
 | Enter | Connect, fold or expand a host, or open the selected session |
+| Space | Show [actions](#actions) for the selected host or session |
 | / | Filter by host, session, displayed directory or activity. Use arrows and Enter to open a match |
 | + | Name a new shell on the selected host. Leave the name blank for an automatic name |
 | Esc | Cancel search or naming, or leave the overview |
@@ -115,6 +116,30 @@ In focus, the terminal occupies all but one status line. Type normally.
 for the existing pane and session commands below. Use `--prefix Ctrl+a`
 with `ctmux workspace` or `ctl workspace` to choose another prefix.
 
+## Actions
+
+Press **Space** on a workspace or session manager row. In a terminal,
+press **Ctrl+B** then **Space**. A plain space still goes to the shell.
+While editing a search, spaces are part of the query. In the session
+manager, press **Tab** to keep your matches and enable row actions.
+
+To rename, type `rename` in the menu and press **Enter**. Edit the existing
+name or press **Ctrl+U** to clear it, type the new name and press **Enter**.
+You can rename a session from the workspace without attaching to it.
+
+- Type or paste words to filter the list. The displayed shortcuts apply
+  outside the menu. Use **↑** and **↓**, click a row or scroll to select,
+  then press **Enter** to run it. **Esc** goes back.
+- **View session details** shows the host, full session ID and information
+  available when you opened the menu. **Esc** restores the filtered list.
+- **Open and split** attaches to the chosen session before splitting the
+  focused pane. **Terminate session** affects every pane and requires a
+  separate **y** confirmation. Read-only attachments hide editing actions.
+
+The terminal status line shows the host and session, with pane information
+and the reported working directory when space permits. Press your prefix
+to see the available shortcuts. **Esc** cancels the prefix.
+
 ## Shortcut guide
 
 Press **?** in the workspace or **Ctrl+B** then **?** in a terminal.
@@ -140,6 +165,7 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 
 | After prefix | Action |
 | --- | --- |
+| Space | Search [actions](#actions) for the current session and pane |
 | `%` | Split right |
 | `"` | Split below |
 | Arrow keys | Focus an adjacent pane; repeat without a prefix for 500 ms |
@@ -207,6 +233,7 @@ the short ID, terminal size, and time since creation.
 | `/` | Search by name or any part of the full session ID |
 | Enter | Open the selected session, including while searching |
 | Tab during search | Keep the results and enable session actions |
+| Space outside text entry | Show [actions](#actions) for the highlighted session |
 | `n` or `+` | Create a session. Leave the name blank for an automatic name |
 | `r` | Edit the selected session’s name |
 | `x` then `y` | Terminate all panes in the selected session for everyone |
@@ -225,7 +252,8 @@ Read-only clients can search and open sessions. Terminating the attached
 session returns to the manager without creating a replacement.
 
 Rename requires ctmux 1.1.20 and preserves running processes and every
-session, view, and terminal ID. Names must be nonempty when renaming.
+session, view, and terminal ID. Use 1–64 ASCII letters, digits, dots,
+hyphens or underscores for a session name.
 When creating a session, blank or whitespace-only names, including
 `new-session -s ''`, let ctmuxd assign a unique name such as `session-1`.
 

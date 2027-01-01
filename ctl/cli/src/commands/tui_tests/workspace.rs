@@ -97,6 +97,88 @@ async fn session_names(daemon: &TestDaemon) -> Result<Vec<String>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_actions_edit_the_selected_remote_session_without_attaching() -> Result<()> {
+  let mut local = TestDaemon::start().await?;
+  let mut remote = TestDaemon::start().await?;
+  local.create_echo_session("shared", "here", SIZE).await?;
+  let id = remote.create_echo_session("shared", "there", SIZE).await?;
+  remote.create_echo_session("taken", "other", SIZE).await?;
+  let proxy = TestProxy::start(&remote)?;
+  let socket = local.directory.join("broker.sock");
+  let broker = service::Broker::start(
+    &socket,
+    proxy.socket.clone(),
+    uuid::Uuid::new_v4().to_string(),
+  )?;
+  let mut tui = open(&local, &socket)?;
+  tui
+    .wait_screen("local session", |s| {
+      s.contains("shared") && s.contains("Development") && footer(s).contains("Space Actions")
+    })
+    .await?;
+  tui.send(b"\t\r")?;
+  tui
+    .wait_screen("remote inventory", |s| s.contains("3 sessions"))
+    .await?;
+  tui.send(b" rename\r")?;
+  tui
+    .wait_screen("remote target", |s| {
+      s.contains("Host   Development") && s.contains(&id[..8]) && s.contains("Name:shared")
+    })
+    .await?;
+  tui.send(b"\x15taken\r")?;
+  tui
+    .wait_screen("conflict keeps the editable name", |s| {
+      s.contains("Name already in use") && s.contains("Name:taken")
+    })
+    .await?;
+  tui.send(b"\x15updated\r")?;
+  tui
+    .wait_screen("renamed on the remote host", |s| {
+      s.contains("Renamed shared to updated")
+    })
+    .await?;
+  assert_eq!(session_names(&local).await?, ["shared"]);
+  let ServerMessage::SessionClients { sessions } =
+    remote.request(ClientMessage::ListSessionClients).await?
+  else {
+    return Err("expected session clients".into());
+  };
+  assert!(sessions.iter().any(|s| s.session.name == "updated"
+    && s.session.session_id == id
+    && s.unused() == Some(true)));
+  // Renaming sorted the session below the other entry. Keep following its ID.
+  tui.send(b" terminate\r")?;
+  tui
+    .wait_screen(
+      "confirmation still identifies the same host and session",
+      |s| {
+        s.contains("Terminate session updated")
+          && s.contains(&id[..8])
+          && s.contains("Host   Development")
+      },
+    )
+    .await?;
+  tui.send(b"y")?;
+  tui
+    .wait_screen("remote edit completed", |s| {
+      s.contains("Terminated updated") && s.contains("2 sessions") && s.contains("taken")
+    })
+    .await?;
+  tui.send(b"q")?;
+  assert!(tui.wait_exit().await?.success());
+  assert_eq!(proxy.attachments(), 0);
+  assert_eq!(broker.interactive(), 1);
+  drop(tui);
+  broker.shutdown().await;
+  drop(proxy);
+  assert_eq!(session_names(&local).await?, ["shared"]);
+  assert_eq!(session_names(&remote).await?, ["taken"]);
+  local.shutdown().await?;
+  remote.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_switches_hosts_and_subscribes_without_attaching() -> Result<()> {
   let mut local = TestDaemon::start().await?;
   let mut remote = TestDaemon::start().await?;

@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'device_keys.dart';
 import 'sessions.dart';
 import 'src/rust/api.dart' as native;
 import 'theme.dart';
 
-/// Only connection metadata and the explicitly verified public key are saved.
+/// Preferences contain connection metadata and the verified host fingerprint.
 class Profile {
   const Profile({
     required this.host,
@@ -16,6 +17,7 @@ class Profile {
     required this.windows,
     required this.keyAuth,
     required this.fingerprint,
+    this.deviceKey = false,
   });
 
   final String host;
@@ -24,6 +26,19 @@ class Profile {
   final bool windows;
   final bool keyAuth;
   final String fingerprint;
+  final bool deviceKey;
+
+  DeviceKeys get keys => DeviceKeys(host, port, user, fingerprint);
+
+  Profile withDeviceKey() => Profile(
+    host: host,
+    port: port,
+    user: user,
+    windows: windows,
+    keyAuth: false,
+    fingerprint: fingerprint,
+    deviceKey: true,
+  );
 
   String get endpoint {
     final address = host.contains(':') ? '[$host]' : host;
@@ -40,6 +55,7 @@ class Profile {
     'windows': windows,
     'keyAuth': keyAuth,
     'fingerprint': fingerprint,
+    if (deviceKey) 'deviceKey': true,
   };
 
   factory Profile.decode(String raw) {
@@ -51,6 +67,7 @@ class Profile {
       windows: data['windows'],
       keyAuth: data['keyAuth'],
       fingerprint: data['fingerprint'],
+      deviceKey: data['deviceKey'] ?? false,
     );
   }
 }
@@ -91,7 +108,8 @@ class _HostsPageState extends State<HostsPage> {
       builder: (context) => AlertDialog(
         title: const Text('Forget connection?'),
         content: Text(
-          'Remove ${item.user}@${item.endpoint} and its saved host key from this device?',
+          'Remove ${item.user}@${item.endpoint}, its saved host fingerprint and any device key for this login? '
+          'Remove the public key separately on the server to revoke access.',
         ),
         actions: [
           TextButton(
@@ -105,10 +123,15 @@ class _HostsPageState extends State<HostsPage> {
         ],
       ),
     );
-    if (forget != true) return;
-    final next = [...hosts]..remove(item);
-    await ProfileStore.save(next);
-    if (mounted) setState(() => hosts = next);
+    if (!mounted || forget != true) return;
+    try {
+      await item.keys.delete();
+      final next = [...hosts]..remove(item);
+      await ProfileStore.save(next);
+      if (mounted) setState(() => hosts = next);
+    } catch (error) {
+      if (mounted) notify(context, 'Could not forget this connection. $error');
+    }
   }
 
   Future<void> _connected(
@@ -210,7 +233,9 @@ class _HostsPageState extends State<HostsPage> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             subtitle: Text(
-                              host.user,
+                              host.deviceKey
+                                  ? '${host.user} · Device key'
+                                  : host.user,
                               style: const TextStyle(color: muted),
                             ),
                             onTap: () => setState(() => selected = host),
@@ -252,6 +277,8 @@ class ConnectForm extends StatefulWidget {
   State<ConnectForm> createState() => _ConnectFormState();
 }
 
+enum _Auth { password, pasted, device }
+
 class _ConnectFormState extends State<ConnectForm> {
   final form = GlobalKey<FormState>();
   late final host = TextEditingController(text: widget.selected?.host);
@@ -262,9 +289,34 @@ class _ConnectFormState extends State<ConnectForm> {
   final password = TextEditingController();
   final privateKey = TextEditingController();
   late bool windows = widget.selected?.windows ?? false;
-  late bool keyAuth = widget.selected?.keyAuth ?? false;
+  late _Auth auth = widget.selected?.deviceKey == true
+      ? _Auth.device
+      : widget.selected?.keyAuth == true
+      ? _Auth.pasted
+      : _Auth.password;
+  bool setup = false;
+  Profile? trusted;
+  bool missingKey = false;
   bool working = false;
   String? failure;
+
+  bool get _savedDeviceLogin =>
+      !missingKey &&
+      widget.saved.any(
+        (p) =>
+            p.deviceKey &&
+            p.sameHost(host.text.trim(), int.tryParse(port.text) ?? 0) &&
+            p.user == user.text.trim(),
+      );
+
+  void _loginChanged(String _) {
+    if (auth == _Auth.device || failure != null || missingKey) {
+      setState(() {
+        failure = null;
+        missingKey = false;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -314,9 +366,76 @@ class _ConnectFormState extends State<ConnectForm> {
         false;
   }
 
-  Future<void> connect() async {
+  Future<bool> _confirmInstall(Profile profile) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Add device key?'),
+          content: SingleChildScrollView(
+            child: Text(
+              '${profile.user}@${profile.endpoint}\n\n'
+              'ctl will add this device’s public key to ~/.ssh/authorized_keys '
+              'so you can sign in without a password. The private key stays on this device.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Skip'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Add key'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _close(native.Host host) async {
+    await host.disconnect();
+    host.dispose();
+  }
+
+  Future<(native.Host, List<native.Session>)?> _install(
+    Profile profile,
+    native.Host bootstrap,
+  ) async {
+    if (!await _confirmInstall(profile) || !mounted) return null;
+    native.DeviceKey? key;
+    try {
+      key = await profile.keys.open(create: true);
+      if (!mounted) return null;
+      return await bootstrap.installDeviceKey(key: key);
+    } catch (error) {
+      if (!mounted) return null;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Device key setup incomplete'),
+          content: SingleChildScrollView(
+            child: Text(
+              '$error\n\nThe public key may already be on the host. '
+              'You can retry setup with the same key. This session will use your original login.',
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      );
+      return null;
+    } finally {
+      key?.dispose();
+    }
+  }
+
+  Future<void> connect({bool copyPublicKey = false}) async {
     if (working || !form.currentState!.validate()) return;
-    if (keyAuth && privateKey.text.isEmpty) {
+    if (auth == _Auth.pasted && privateKey.text.isEmpty) {
       setState(() => failure = 'Paste your private key first');
       return;
     }
@@ -329,10 +448,12 @@ class _ConnectFormState extends State<ConnectForm> {
       failure = null;
     });
     native.Host? connection;
+    native.DeviceKey? key;
     try {
-      final known = widget.saved
-          .where((p) => p.sameHost(address, number))
-          .firstOrNull;
+      final known = [
+        ...widget.saved,
+        ?trusted,
+      ].where((p) => p.sameHost(address, number)).firstOrNull;
       final fingerprint =
           known?.fingerprint ??
           await native.hostFingerprint(host: address, port: number);
@@ -341,38 +462,75 @@ class _ConnectFormState extends State<ConnectForm> {
         return;
       }
       if (!mounted) return;
-      final profile = Profile(
+      var profile = Profile(
         host: address,
         port: number,
         user: login,
         windows: windows,
-        keyAuth: keyAuth,
+        keyAuth: auth == _Auth.pasted,
+        deviceKey: auth == _Auth.device,
         fingerprint: fingerprint,
       );
-      connection = await native.openHost(
-        host: address,
-        user: login,
-        port: number,
-        windows: windows,
-        fingerprint: fingerprint,
-        password: password.text,
-        privateKey: keyAuth ? privateKey.text.trim() : null,
-      );
+      trusted = profile;
+      if (auth == _Auth.device) {
+        key = await profile.keys.open(
+          create: copyPublicKey && !_savedDeviceLogin,
+        );
+        if (!mounted) return;
+        if (copyPublicKey) {
+          await Clipboard.setData(ClipboardData(text: await key.publicKey()));
+          if (mounted) notify(context, 'SSH public key copied');
+          return;
+        }
+        connection = await key.openHost(
+          host: address,
+          user: login,
+          port: number,
+          windows: windows,
+          fingerprint: fingerprint,
+        );
+      } else {
+        connection = await native.openHost(
+          host: address,
+          user: login,
+          port: number,
+          windows: windows,
+          fingerprint: fingerprint,
+          password: password.text,
+          privateKey: auth == _Auth.pasted ? privateKey.text.trim() : null,
+        );
+      }
       if (!mounted) return;
-      final sessions = await connection.sessions();
+      var sessions = await connection.sessions();
       if (!mounted) return;
       password.clear();
       privateKey.clear();
+      if (auth != _Auth.device && !windows && setup) {
+        final installed = await _install(profile, connection);
+        if (installed != null) {
+          final bootstrap = connection;
+          connection = installed.$1;
+          sessions = installed.$2;
+          profile = profile.withDeviceKey();
+          await _close(bootstrap);
+        }
+      }
+      if (!mounted) return;
       final verified = connection;
       connection = null;
       await widget.onConnected(profile, verified, sessions);
     } catch (error) {
-      if (mounted) setState(() => failure = '$error');
-    } finally {
-      if (connection != null) {
-        await connection.disconnect();
-        connection.dispose();
+      if (mounted) {
+        setState(() {
+          missingKey = error is MissingDeviceKey;
+          failure = error is PlatformException
+              ? error.message ?? error.code
+              : '$error';
+        });
       }
+    } finally {
+      key?.dispose();
+      if (connection != null) await _close(connection);
       if (mounted) setState(() => working = false);
     }
   }
@@ -406,6 +564,7 @@ class _ConnectFormState extends State<ConnectForm> {
               Expanded(
                 child: TextFormField(
                   controller: host,
+                  onChanged: _loginChanged,
                   enabled: !working,
                   autocorrect: false,
                   enableSuggestions: false,
@@ -426,6 +585,7 @@ class _ConnectFormState extends State<ConnectForm> {
                 width: 86,
                 child: TextFormField(
                   controller: port,
+                  onChanged: _loginChanged,
                   enabled: !working,
                   keyboardType: TextInputType.number,
                   textInputAction: TextInputAction.next,
@@ -445,6 +605,7 @@ class _ConnectFormState extends State<ConnectForm> {
           const SizedBox(height: 16),
           TextFormField(
             controller: user,
+            onChanged: _loginChanged,
             enabled: !working,
             autocorrect: false,
             enableSuggestions: false,
@@ -454,32 +615,31 @@ class _ConnectFormState extends State<ConnectForm> {
                 s!.trim().isEmpty ? 'Enter your SSH username' : null,
           ),
           const SizedBox(height: 22),
-          SegmentedButton<bool>(
+          SegmentedButton<_Auth>(
             segments: const [
-              ButtonSegment(
-                value: false,
-                icon: Icon(Icons.lock_outline, size: 18),
-                label: Text('Password'),
-              ),
-              ButtonSegment(
-                value: true,
-                icon: Icon(Icons.key_outlined, size: 18),
-                label: Text('SSH key'),
-              ),
+              ButtonSegment(value: _Auth.password, label: Text('Password')),
+              ButtonSegment(value: _Auth.pasted, label: Text('SSH key')),
+              ButtonSegment(value: _Auth.device, label: Text('Device key')),
             ],
+            style: const ButtonStyle(
+              padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 4),
+              ),
+            ),
             showSelectedIcon: false,
-            selected: {keyAuth},
+            selected: {auth},
             onSelectionChanged: working
                 ? null
                 : (value) => setState(() {
-                    keyAuth = value.single;
+                    auth = value.single;
+                    setup = false;
                     password.clear();
                     privateKey.clear();
                     failure = null;
                   }),
           ),
           const SizedBox(height: 14),
-          if (keyAuth) ...[
+          if (auth == _Auth.pasted) ...[
             OutlinedButton.icon(
               onPressed: working
                   ? null
@@ -508,27 +668,71 @@ class _ConnectFormState extends State<ConnectForm> {
             ),
             const SizedBox(height: 16),
           ],
-          TextFormField(
-            controller: password,
-            enabled: !working,
-            obscureText: true,
-            enableSuggestions: false,
-            autocorrect: false,
-            enableIMEPersonalizedLearning: false,
-            decoration: InputDecoration(
-              labelText: keyAuth ? 'Passphrase (optional)' : 'Password',
+          if (auth == _Auth.device) ...[
+            Text(
+              _savedDeviceLogin
+                  ? 'Sign in with this device’s SSH key. The private key stays on this device.'
+                  : windows
+                  ? 'Create a key on this device, add its public key to the Windows SSH account, then connect.'
+                  : 'Copy your public key to add it manually. For automatic setup, choose Password or SSH key, then Set up device key.',
+              style: const TextStyle(fontSize: 14, color: muted, height: 1.45),
             ),
-            validator: (s) =>
-                !keyAuth && s!.isEmpty ? 'Enter your SSH password' : null,
-            onFieldSubmitted: (_) => connect(),
-          ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: working ? null : () => connect(copyPublicKey: true),
+              icon: const Icon(Icons.copy_outlined, size: 18),
+              label: Text(
+                _savedDeviceLogin
+                    ? 'Copy public key'
+                    : 'Create & copy public key',
+              ),
+            ),
+          ] else ...[
+            TextFormField(
+              controller: password,
+              enabled: !working,
+              obscureText: true,
+              enableSuggestions: false,
+              autocorrect: false,
+              enableIMEPersonalizedLearning: false,
+              decoration: InputDecoration(
+                labelText: auth == _Auth.pasted
+                    ? 'Passphrase (optional)'
+                    : 'Password',
+              ),
+              validator: (s) => auth == _Auth.password && s!.isEmpty
+                  ? 'Enter your SSH password'
+                  : null,
+              onFieldSubmitted: (_) => connect(),
+            ),
+          ],
           const SizedBox(height: 12),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Windows host', style: TextStyle(fontSize: 15)),
-            value: windows,
-            onChanged: working ? null : (v) => setState(() => windows = v),
+          Wrap(
+            spacing: 10,
+            children: [
+              if (!windows && auth != _Auth.device)
+                FilterChip(
+                  label: const Text('Set up device key'),
+                  selected: setup,
+                  onSelected: working ? null : (v) => setState(() => setup = v),
+                ),
+              FilterChip(
+                label: const Text('Windows host'),
+                selected: windows,
+                onSelected: working
+                    ? null
+                    : (v) => setState(() {
+                        windows = v;
+                        setup = false;
+                      }),
+              ),
+            ],
           ),
+          if (setup)
+            const Text(
+              'After sign-in, use ssh-copy-id to add this device’s public key to the host.',
+              style: TextStyle(fontSize: 14, color: muted, height: 1.45),
+            ),
           if (failure != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 16),
@@ -550,7 +754,7 @@ class _ConnectFormState extends State<ConnectForm> {
           ),
           const SizedBox(height: 16),
           const Text(
-            'Requires ctl-agent on the host. Credentials stay in memory for this connection.',
+            'Requires ctl-agent on the host. Passwords and pasted keys are never saved.',
             style: TextStyle(fontSize: 13, color: muted, height: 1.45),
           ),
         ],

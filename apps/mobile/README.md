@@ -12,22 +12,49 @@ The client opens the fixed `ctl-agent connect --identity` service on an SSH
 exec channel. It checks the agent identity again on subsequent channels in
 the same connection. No new server or protocol version is required.
 
-1. Enter the SSH host, port and username. Choose password authentication or
-   paste an OpenSSH private key and enter its passphrase if encrypted.
-   Select **Windows host** for Windows OpenSSH running its default cmd.exe shell.
+1. Enter the SSH host, port and username. Choose **Password** or paste an
+   OpenSSH private key under **SSH key** and enter its passphrase if encrypted.
+   To sign in with this phone next time, select **Set up device key** before
+   tapping **Connect**. For Windows OpenSSH running its default cmd.exe shell,
+   select **Windows host** and use manual key setup below.
 2. On first connection, compare the SHA-256 fingerprint with the one obtained
    from the host before tapping **Trust key**. Authentication waits for this
    check. The app rejects a changed host key. For a deliberate key rotation,
    verify the replacement independently and forget the saved connections for
    that host and port before reconnecting.
-3. Open a session or create one. New sessions start at 80 × 24. Tap the title
+3. If you selected setup, check the account and tap **Add key** to authorize
+   this device. **Skip** opens the session list with your original login.
+4. Open a session or create one. New sessions start at 80 × 24. Tap the title
    to choose a pane. Swipe horizontally between panes at the default zoom.
 
-The device stores connection details, the authentication method and the
-accepted public fingerprint. Passwords, passphrases and private keys stay in
-memory for the connection. Pasting a key leaves the source clipboard under
-the operating system's control. The app connects directly using Rust SSH.
-It does not read desktop profiles, load an SSH agent, or install remote tools.
+### Device keys
+
+The app generates a P-256 SSH key in Android Keystore or the iOS Keychain,
+using the Secure Enclave on supported Apple devices. Each key belongs to one
+hostname, port, username and trusted host fingerprint. The platform signs
+login requests locally. Preferences hold the connection details, login method
+and host fingerprint. Passwords, passphrases and pasted private keys stay in
+memory for the connection. Pasting leaves the original clipboard under the
+operating system's control.
+
+On POSIX hosts, **Add key** performs the equivalent of `ssh-copy-id` over the
+authenticated SSH connection. It sends only the public key to a fixed shell
+command that appends it to `~/.ssh/authorized_keys`. Existing keys and their
+restrictions are preserved. The app opens a separate connection with the
+device key, checks the same host and agent, and lists sessions before saving
+**Device key** as the login method. If verification fails, you can continue
+with the original login. Retrying setup reuses the same key.
+
+For manual setup, select **Device key** and tap **Create & copy public key**.
+Verify the host fingerprint, then add the copied line to the account's
+authorized keys through a trusted connection and tap **Connect**. This also
+works for hosts where password login is disabled. Windows hosts use this
+manual path so you can select the correct file for the account.
+
+To revoke access, use **Copy public key** to identify the exact line to
+remove on the server. **Forget host** deletes the local key and profile.
+It leaves the server's authorized keys unchanged. If the device key is lost,
+sign in another way and repeat setup.
 
 ## Use a terminal
 

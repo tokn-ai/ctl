@@ -2,7 +2,7 @@
 //! only an ephemeral loopback listener and an isolated echo fixture.
 use crate::{
   api::{self, Action, InputMode, Viewer, ViewerState},
-  ssh::UNIX_COMMAND,
+  ssh::{COPY_ID, UNIX_COMMAND},
 };
 use ctmux_terminal::{
   Result,
@@ -10,18 +10,23 @@ use ctmux_terminal::{
   pane::{Pane, ReconnectLeases},
   transport::Transport,
 };
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use russh::{
   Channel, ChannelId,
-  keys::{Algorithm, PrivateKey},
+  keys::{Algorithm, PrivateKey, PublicKey},
   server::{self, Auth, ChannelOpenHandle, Msg, Server as _, Session},
 };
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, time::timeout};
+use std::{
+  collections::HashMap, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Stdio, sync::Arc,
+  time::Duration,
+};
+use tokio::{io::AsyncReadExt, net::TcpListener, process::Command, time::timeout};
 
 use ctmuxd::test_fixtures as fixture;
 
 struct Gateway {
   socket: PathBuf,
+  home: PathBuf,
   secret: String,
   remote_id: String,
   channels: HashMap<ChannelId, Channel<Msg>>,
@@ -32,6 +37,7 @@ impl server::Server for Gateway {
   fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
     Self {
       socket: self.socket.clone(),
+      home: self.home.clone(),
       secret: self.secret.clone(),
       remote_id: self.remote_id.clone(),
       channels: HashMap::new(),
@@ -47,6 +53,22 @@ impl server::Handler for Gateway {
     password: &str,
   ) -> impl Future<Output = std::result::Result<Auth, Self::Error>> {
     std::future::ready(Ok(if user == "mobile" && password == self.secret {
+      Auth::Accept
+    } else {
+      Auth::reject()
+    }))
+  }
+  fn auth_publickey(
+    &mut self,
+    user: &str,
+    key: server::VerifiedPublicKey<'_>,
+  ) -> impl Future<Output = std::result::Result<Auth, Self::Error>> {
+    let allowed = fs::read_to_string(self.home.join(".ssh/authorized_keys"))
+      .unwrap_or_default()
+      .lines()
+      .filter_map(|line| PublicKey::from_openssh(line).ok())
+      .any(|item| item.key_data() == key.public_key.key_data());
+    std::future::ready(Ok(if user == "mobile" && allowed {
       Auth::Accept
     } else {
       Auth::reject()
@@ -68,13 +90,38 @@ impl server::Handler for Gateway {
     command: &[u8],
     session: &mut Session,
   ) -> impl Future<Output = std::result::Result<(), Self::Error>> {
-    if command != UNIX_COMMAND.as_bytes() {
+    let install = command == COPY_ID.as_bytes();
+    if !install && command != UNIX_COMMAND.as_bytes() {
       return std::future::ready(session.channel_failure(id));
     }
     if let Err(error) = session.channel_success(id) {
       return std::future::ready(Err(error));
     }
     let stream = self.channels.remove(&id).unwrap().into_stream();
+    let handle = session.handle();
+    if install {
+      let home = self.home.clone();
+      tokio::spawn(async move {
+        // Only run the fixed installer in the fixture's private home.
+        let mut child = Command::new("sh")
+          .args(["-c", COPY_ID])
+          .env_clear()
+          .env("HOME", home)
+          .stdin(Stdio::piped())
+          .kill_on_drop(true)
+          .spawn()
+          .unwrap();
+        // Keep the channel open through the exit status.
+        let mut input = stream.take(1024);
+        tokio::io::copy(&mut input, &mut child.stdin.take().unwrap())
+          .await
+          .unwrap();
+        let success = child.wait().await.unwrap().success();
+        let _ = handle.exit_status_request(id, u32::from(!success)).await;
+        let _ = handle.close(id).await;
+      });
+      return std::future::ready(Ok(()));
+    }
     let mut config = ctl_agent::ConnectConfig::new(self.socket.clone());
     config.identity = Some(ctl_proto::RemoteIdentity {
       remote_id: self.remote_id.clone(),
@@ -84,7 +131,6 @@ impl server::Handler for Gateway {
       ctmux_restart_supported: false,
       protocols: ctl_agent::agent_protocols(),
     });
-    let handle = session.handle();
     tokio::spawn(async move {
       let (read, write) = tokio::io::split(stream);
       let _ = ctl_agent::connect(read, write, &config).await;
@@ -127,6 +173,7 @@ async fn start() -> Result<(
   let secret = uuid::Uuid::new_v4().simple().to_string();
   let mut gateway = Gateway {
     socket: daemon.socket.clone(),
+    home: daemon.directory.join("home"),
     secret: secret.clone(),
     remote_id: uuid::Uuid::new_v4().to_string(),
     channels: HashMap::new(),
@@ -138,6 +185,94 @@ async fn start() -> Result<(
       .unwrap();
   });
   Ok((daemon, port, secret, task))
+}
+
+fn device_key() -> Result<api::DeviceKey> {
+  let key = SigningKey::from_slice(&[7; 32])?;
+  let point = key.verifying_key().to_sec1_point(false);
+  Ok(api::device_key(point.as_bytes(), move |data| {
+    let signature: Signature = key.sign(&data);
+    Box::pin(async move { signature.to_der().as_bytes().to_vec() })
+  })?)
+}
+
+#[tokio::test]
+async fn install_device_key_then_reconnect_without_the_password() -> Result<()> {
+  let (mut daemon, port, secret, server) = start().await?;
+  let address = "127.0.0.1".to_owned();
+  let pin = api::host_fingerprint(address.clone(), port).await?;
+  let key = device_key()?;
+  let public = key.public_key()?;
+  assert!(public.starts_with("ecdsa-sha2-nistp256 "));
+  assert!(public.ends_with(" ctl-mobile"));
+  let saved = key.open_host(address.clone(), port, "mobile".into(), pin.clone(), false)?;
+  let bootstrap = api::open_host(address, port, "mobile".into(), pin, secret, None, false).await?;
+  let file = daemon.directory.join("home/.ssh/authorized_keys");
+  assert!(bootstrap.install_device_key(&key).await.is_err());
+  assert!(saved.sessions().await.is_err());
+  bootstrap.sessions().await?;
+  assert!(!file.exists());
+  let (verified, sessions) = bootstrap.install_device_key(&key).await?;
+  assert_eq!(
+    fs::metadata(file.parent().unwrap())?.permissions().mode() & 0o777,
+    0o700
+  );
+  assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
+  assert_eq!(fs::read_to_string(&file)?, format!("{public}\n"));
+  assert_eq!(sessions[0].name, "mobile-shell");
+  let (retry, _) = bootstrap.install_device_key(&key).await?;
+  retry.disconnect().await;
+  assert_eq!(fs::read_to_string(&file)?, format!("{public}\n"));
+  bootstrap.disconnect().await;
+  verified.disconnect().await;
+  assert_eq!(verified.sessions().await?[0].name, "mobile-shell");
+  assert_eq!(saved.sessions().await?[0].name, "mobile-shell");
+  verified.disconnect().await;
+  saved.disconnect().await;
+  server.abort();
+  let _ = server.await;
+  daemon.shutdown().await
+}
+
+#[tokio::test]
+async fn copy_id_preserves_other_keys_and_never_bypasses_restrictions() -> Result<()> {
+  let (mut daemon, port, secret, server) = start().await?;
+  let address = "127.0.0.1".to_owned();
+  let pin = api::host_fingerprint(address.clone(), port).await?;
+  let host = api::open_host(address, port, "mobile".into(), pin, secret, None, false).await?;
+  host.sessions().await?;
+  let key = device_key()?;
+  let public = key.public_key()?;
+  let ssh = daemon.directory.join("home/.ssh");
+  fs::create_dir(&ssh)?;
+  let file = ssh.join("authorized_keys");
+  let existing =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA existing";
+  fs::write(&file, existing)?;
+  let (installed, _) = host.install_device_key(&key).await?;
+  installed.disconnect().await;
+  assert_eq!(
+    fs::read_to_string(&file)?,
+    format!("{existing}\n{public}\n")
+  );
+  let restricted = format!(
+    "restrict,command=\"echo hello\" {}\r\n",
+    public.trim_end_matches(" ctl-mobile")
+  );
+  fs::write(&file, &restricted)?;
+  assert!(host.install_device_key(&key).await.is_err());
+  assert_eq!(fs::read_to_string(&file)?, restricted);
+  let other = daemon.directory.join("other");
+  fs::rename(&file, &other)?;
+  fs::write(&other, existing)?;
+  std::os::unix::fs::symlink(&other, &file)?;
+  assert!(host.install_device_key(&key).await.is_err());
+  assert_eq!(fs::read_to_string(&other)?, existing);
+  assert_eq!(host.sessions().await?[0].name, "mobile-shell");
+  host.disconnect().await;
+  server.abort();
+  let _ = server.await;
+  daemon.shutdown().await
 }
 
 #[tokio::test]

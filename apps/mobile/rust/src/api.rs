@@ -6,13 +6,52 @@ use ctmux_client::{
 };
 use ctmux_proto::{SessionInfo, SessionStatus, TerminalSize};
 use ctmux_terminal::transport::Transport;
-use flutter_rust_bridge::frb;
+use flutter_rust_bridge::{DartFnFuture, frb};
 use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 #[frb(opaque)]
 pub struct Host {
   pub(crate) transport: Arc<ssh::Ssh>,
+}
+
+#[frb(opaque)]
+pub struct DeviceKey {
+  inner: ssh::DeviceKey,
+}
+
+pub fn device_key(
+  point: &[u8],
+  sign: impl Fn(Vec<u8>) -> DartFnFuture<Vec<u8>> + Send + Sync + 'static,
+) -> Result<DeviceKey, String> {
+  let inner = ssh::DeviceKey::new(point, sign).map_err(|e| e.to_string())?;
+  Ok(DeviceKey { inner })
+}
+
+impl DeviceKey {
+  pub fn public_key(&self) -> Result<String, String> {
+    self.inner.public.to_openssh().map_err(|e| e.to_string())
+  }
+
+  pub fn open_host(
+    &self,
+    host: String,
+    port: u16,
+    user: String,
+    fingerprint: String,
+    windows: bool,
+  ) -> Result<Host, String> {
+    validate_host(&host, port, &user, &fingerprint)?;
+    let transport = Arc::new(ssh::Ssh::new(
+      host,
+      port,
+      user,
+      ssh::Credentials::Device(self.inner.clone()),
+      fingerprint,
+      windows,
+    ));
+    Ok(Host { transport })
+  }
 }
 
 pub struct Session {
@@ -49,6 +88,13 @@ pub async fn host_fingerprint(host: String, port: u16) -> Result<String, String>
   ssh::probe(&host, port).await.map_err(|e| e.to_string())
 }
 
+fn validate_host(host: &str, port: u16, user: &str, fingerprint: &str) -> Result<(), String> {
+  if host.trim().is_empty() || user.trim().is_empty() || port == 0 || fingerprint.is_empty() {
+    return Err("Enter a host, valid port and username, then verify the SSH fingerprint".into());
+  }
+  Ok(())
+}
+
 pub async fn open_host(
   host: String,
   port: u16,
@@ -58,9 +104,7 @@ pub async fn open_host(
   private_key: Option<String>,
   windows: bool,
 ) -> Result<Host, String> {
-  if host.trim().is_empty() || user.trim().is_empty() || port == 0 || fingerprint.is_empty() {
-    return Err("Enter a host, valid port and username, then verify the SSH fingerprint".into());
-  }
+  validate_host(&host, port, &user, &fingerprint)?;
   let credentials =
     tokio::task::spawn_blocking(move || ssh::Credentials::parse(password, private_key))
       .await
@@ -85,6 +129,22 @@ async fn exchange<T>(job: impl Future<Output = ctmux_terminal::Result<T>>) -> Re
 }
 
 impl Host {
+  /// Return a device session only after a new, pinned SSH connection can
+  /// sign in with the key and list sessions on the same ctl-agent.
+  pub async fn install_device_key(&self, key: &DeviceKey) -> Result<(Host, Vec<Session>), String> {
+    let transport = exchange(self.transport.install_device_key(&key.inner)).await?;
+    let device = Host {
+      transport: Arc::new(transport),
+    };
+    match device.sessions().await {
+      Ok(sessions) => Ok((device, sessions)),
+      Err(error) => {
+        device.disconnect().await;
+        Err(error)
+      }
+    }
+  }
+
   pub async fn sessions(&self) -> Result<Vec<Session>, String> {
     exchange(async {
       let client = SessionClient::new(

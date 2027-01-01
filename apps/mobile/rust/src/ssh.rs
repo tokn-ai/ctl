@@ -21,6 +21,9 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+mod device;
+pub(crate) use device::{COPY_ID, DeviceKey};
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) const UNIX_COMMAND: &str = concat!(
   r#"PATH="$HOME/.tokn/ctl/bin:$HOME/.tokn/ctl/current:$PATH"; export PATH; "#,
@@ -92,6 +95,7 @@ pub async fn probe(host: &str, port: u16) -> Result<String> {
 pub enum Credentials {
   Password(Zeroizing<String>),
   Key(Arc<russh::keys::PrivateKey>),
+  Device(DeviceKey),
 }
 
 impl Credentials {
@@ -173,6 +177,21 @@ impl Ssh {
           .authenticate_publickey(&self.user, PrivateKeyWithHashAlg::new(key.clone(), hash))
           .await?
       }
+      Credentials::Device(key) => {
+        let result = session
+          .authenticate_publickey_with(&self.user, key.public.clone(), None, &mut key.clone())
+          .await
+          .map_err(|_| NeedsAttention("Could not sign in with the device key. Unlock the device or use another login method."))?;
+        if !result.success() {
+          return Err(
+            NeedsAttention(
+              "The server rejected this device key. Sign in another way to set it up again.",
+            )
+            .into(),
+          );
+        }
+        result
+      }
     };
     if !result.success() {
       return Err(
@@ -180,6 +199,55 @@ impl Ssh {
       );
     }
     Ok(session)
+  }
+
+  /// Use only the already authenticated connection for installation. A fresh
+  /// transport must prove access with the device key and the same agent ID.
+  pub async fn install_device_key(&self, key: &DeviceKey) -> Result<Self> {
+    if self.command == WINDOWS_COMMAND {
+      return Err("Copy the public key manually for Windows OpenSSH.".into());
+    }
+    let remote_id = self
+      .remote_id
+      .get()
+      .ok_or("Connect to ctl-agent before installing a key")?;
+    let mut channel = self
+      .session
+      .lock()
+      .await
+      .as_ref()
+      .ok_or("Reconnect before installing a device key")?
+      .channel_open_session()
+      .await?;
+    channel.exec(true, COPY_ID).await?;
+    channel
+      .data_bytes(format!("{}\n", key.public.to_openssh()?))
+      .await?;
+    channel.eof().await?;
+    while let Some(message) = channel.wait().await {
+      match message {
+        russh::ChannelMsg::ExitStatus { exit_status: 0 } => {
+          let device = Self::new(
+            self.host.clone(),
+            self.port,
+            self.user.clone(),
+            Credentials::Device(key.clone()),
+            self.pin.clone(),
+            false,
+          );
+          device.remote_id.get_or_init(|| remote_id.clone());
+          return Ok(device);
+        }
+        russh::ChannelMsg::ExitStatus { .. }
+        | russh::ChannelMsg::Failure
+        | russh::ChannelMsg::ExitSignal { .. }
+        | russh::ChannelMsg::Close => break,
+        _ => {}
+      }
+    }
+    Err(
+      "Could not install the device key. Check ~/.ssh/authorized_keys and its permissions.".into(),
+    )
   }
 
   async fn open_channel(&self) -> Result<Stream> {

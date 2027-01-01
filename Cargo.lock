@@ -2019,6 +2019,7 @@ dependencies = [
  "flutter_rust_bridge",
  "jni-sys 0.3.1",
  "ndk",
+ "p256 0.14.0",
  "pollster",
  "rand 0.10.4",
  "raw-window-handle",

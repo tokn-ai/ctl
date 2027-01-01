@@ -61,6 +61,52 @@ async fn mouse(app: &mut App<'_>, kind: MouseEventKind, row: u16) {
 }
 
 #[tokio::test]
+async fn space_in_search_is_text_then_actions_preserve_the_filter_and_pinned_target() {
+  let mut app = manager(10);
+  app.size = (90, 18);
+  press(&mut app, KeyCode::Char('/')).await;
+  for ch in "build 03".chars() {
+    press(&mut app, KeyCode::Char(ch)).await;
+  }
+  assert_eq!(picker(&app).search.text(), "build 03");
+  press(&mut app, KeyCode::Tab).await;
+  let before = screen(&mut app);
+  assert!(before.contains("Space Actions") && before.contains("> build-03"));
+  press(&mut app, KeyCode::Char(' ')).await;
+  assert!(screen(&mut app).contains("Rename session"));
+  app.event(Event::Paste("rename".into())).await.unwrap();
+  press(&mut app, KeyCode::Enter).await;
+  assert!(screen(&mut app).contains("Rename build-03 (00000003)"));
+  press(&mut app, KeyCode::Esc).await;
+  assert_eq!(screen(&mut app), before);
+  press(&mut app, KeyCode::Char(' ')).await;
+  app.sessions.remove(2);
+  app.sessions[3].name = "build-03".into();
+  app.event(Event::Paste("term".into())).await.unwrap();
+  press(&mut app, KeyCode::Enter).await;
+  let confirmation = screen(&mut app);
+  assert!(confirmation.contains("00000003") && !confirmation.contains("00000005"));
+  press(&mut app, KeyCode::Esc).await;
+  assert!(screen(&mut app).contains("Selected session unavailable"));
+}
+
+#[tokio::test]
+async fn read_only_actions_only_offer_open_and_session_details() {
+  let mut app = manager(2);
+  app.read_only = true;
+  app.size = (80, 18);
+  let before = screen(&mut app);
+  press(&mut app, KeyCode::Char(' ')).await;
+  let menu = screen(&mut app);
+  assert!(menu.contains("Open session") && menu.contains("View session details"));
+  for forbidden in ["New session", "Rename", "Terminate"] {
+    assert!(!menu.contains(forbidden));
+  }
+  press(&mut app, KeyCode::Esc).await;
+  assert_eq!(screen(&mut app), before);
+}
+
+#[tokio::test]
 async fn search_keeps_editing_local_and_escape_restores_the_previous_page() {
   let mut app = manager(12);
   app.sessions[2].name = "MÜNCHEN 東京".into();

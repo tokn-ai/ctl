@@ -96,6 +96,7 @@ pub struct App<'a> {
   pane_labels: Option<navigation::PaneLabels>,
   size: (u16, u16),
   overlay: Overlay,
+  action_menu: Option<Box<action_menu::Actions>>,
   copies: BTreeMap<String, CopyMode>,
   archive_copy: Option<CopyMode>,
   mouse_capture: Option<MouseCapture>,
@@ -140,6 +141,7 @@ impl<'a> App<'a> {
       pane_labels: None,
       size: crossterm::terminal::size().unwrap_or((80, 24)),
       overlay: Overlay::None,
+      action_menu: None,
       copies: BTreeMap::new(),
       archive_copy: None,
       mouse_capture: None,
@@ -1004,6 +1006,9 @@ impl<'a> App<'a> {
   async fn event(&mut self, event: Event) -> Result<bool> {
     self.expire_pane_labels();
     self.overlay.invalidate_sessions();
+    if self.action_menu.is_some() && !matches!(event, Event::Resize(..)) {
+      return self.action_event(&event).await;
+    }
     if let Overlay::Help(guide) = &mut self.overlay
       && !matches!(event, Event::Key(_))
     {
@@ -1868,6 +1873,7 @@ impl<'a> App<'a> {
           .await?;
       }
       Action::Help => self.open_shortcuts().await?,
+      Action::Actions => self.open_terminal_actions().await?,
       Action::Sessions => {
         self.release_mouse().await?;
         self.open_sessions();
@@ -2049,7 +2055,7 @@ impl<'a> App<'a> {
     Ok(())
   }
 
-  async fn split(&mut self, axis: SplitAxis) -> Result<()> {
+  pub(crate) async fn split(&mut self, axis: SplitAxis) -> Result<()> {
     if self.focused.is_empty() {
       return Ok(());
     }
@@ -2146,9 +2152,15 @@ impl<'a> App<'a> {
         unreachable!("session manager handled above")
       }
       Overlay::Kill(id) => {
+        if key.kind != KeyEventKind::Press {
+          return Ok(false);
+        }
         let id = id.clone();
         self.overlay = Overlay::None;
-        if key.code == KeyCode::Char('y') && !id.is_empty() {
+        if key.code == KeyCode::Char('y') && key.modifiers.is_empty() && !id.is_empty() {
+          if id != self.focused {
+            return Err("The focused pane changed. Termination cancelled.".into());
+          }
           let client = self.view_client("terminate terminal").await?;
           let local = LocalTransport(self.socket.clone());
           deadline::request(
@@ -2198,6 +2210,15 @@ impl<'a> App<'a> {
   }
 
   fn frame(&mut self) -> Frame {
+    let mut frame = self.content_frame();
+    self.draw_session_dialog(&mut frame);
+    if let Some(actions) = &self.action_menu {
+      actions.menu.draw(&mut frame, self.size);
+    }
+    frame
+  }
+
+  fn content_frame(&mut self) -> Frame {
     self.expire_pane_labels();
     if let Overlay::Help(guide) = &self.overlay {
       return guide.frame(self.size);
@@ -2351,14 +2372,7 @@ impl<'a> App<'a> {
       return format!("{ended} — press any key to close pane");
     }
     if self.keys.is_prefix() {
-      if self.workspace_host.is_some() {
-        return " ? Shortcuts   d Workspace   s Sessions   c New   % Split right   \" Split below"
-          .into();
-      }
-      return format!(
-        " {} | PREFIX  ? Shortcuts  d Detach  s Sessions  c New  % Split right  \" Split below",
-        self.connection_history_status()
-      );
+      return self.prefix_status();
     }
     if Instant::now() < self.message_until {
       return format!(" {} | {}", self.connection_history_status(), self.message);
@@ -2366,85 +2380,14 @@ impl<'a> App<'a> {
     self.session_status()
   }
 
-  fn session_status(&self) -> String {
-    let name = self
+  fn pane_number(&self) -> Option<usize> {
+    self
       .view
-      .as_ref()
-      .map_or("no session", |view| view.session_name.as_str());
-    let index = self
-      .view
-      .as_ref()
-      .and_then(|view| {
-        view
-          .panes
-          .iter()
-          .position(|pane| pane.terminal_id == self.focused)
-      })
-      .map_or(0, |index| index + 1);
-    let input = self
+      .as_ref()?
       .panes
-      .get(&self.focused)
-      .is_some_and(|pane| pane.control.state().leases().input.owned_by_client);
-    let layout = self
-      .panes
-      .values()
-      .any(|pane| pane.connected && pane.control.state().leases().layout.owned_by_client);
-    let program = self.program_status();
-    if let Some(host) = &self.workspace_host {
-      let mut status = String::new();
-      if self.connection_status() != "connected" {
-        status.push_str(" | ");
-        status.push_str(self.connection_status());
-      } else if !input {
-        status.push_str(" | view only");
-      }
-      if let Some(view) = &self.view {
-        if view.panes.len() > 1 {
-          use std::fmt::Write as _;
-          let _ = write!(status, " | pane {index}/{}", view.panes.len());
-        }
-        if view.zoomed_terminal_id.is_some() {
-          status.push_str(" | ZOOM");
-        }
-      }
-      if let Some(state) = self.panes.get(&self.focused).and_then(Pane::history_state) {
-        status.push_str(" | history ");
-        status.push_str(state);
-      }
-      status.push_str(&program);
-      return crate::workspace::focus_line(self.size.0, host, name, &status, &self.prefix.label);
-    }
-    format!(
-      " {} | ctmux [{name}] pane {index}{program} | {} | {} | {} ? Shortcuts | {}/{} sessions ",
-      self.connection_history_status(),
-      if input { "input" } else { "view only" },
-      if layout {
-        "resize owner"
-      } else {
-        "shared size"
-      },
-      self.prefix.label,
-      self.session_index() + usize::from(!self.sessions.is_empty()),
-      self.sessions.len()
-    )
-  }
-
-  fn program_status(&self) -> String {
-    let Some(pane) = self.panes.get(&self.focused).filter(|pane| pane.connected) else {
-      return String::new();
-    };
-    let shell = pane.control.state().shell_state_cache().snapshot();
-    let Some(status) = shell.program_status else {
-      return String::new();
-    };
-    let Some(record) = status.primary() else {
-      return String::new();
-    };
-    let name = status
-      .app_for(record)
-      .or(record.id.as_deref())
-      .unwrap_or("program");
-    format!(" | {name} {}", record.label())
+      .iter()
+      .position(|pane| pane.terminal_id == self.focused)
+      .map(|index| index + 1)
   }
 
   fn input_notice(&self) -> Option<String> {
@@ -2719,3 +2662,10 @@ mod migration;
 
 #[path = "sessions.rs"]
 mod sessions;
+pub(crate) use sessions::{SessionDialog, SessionEdit, Target as SessionTarget};
+
+#[path = "status.rs"]
+mod status;
+
+#[path = "action_menu.rs"]
+mod action_menu;

@@ -11,6 +11,7 @@ mod host_input;
 mod input;
 mod keys;
 mod maintenance;
+mod menu;
 mod prompt;
 mod render;
 mod settings;

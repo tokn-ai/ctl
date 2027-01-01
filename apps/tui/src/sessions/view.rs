@@ -116,7 +116,11 @@ impl Page<'_> {
       "Quit"
     };
     if self.matches.is_empty() {
-      let new = if read_only { "" } else { "  n New" };
+      let new = if read_only {
+        ""
+      } else {
+        "  n New  Space Actions"
+      };
       return fit(&format!(" Esc {back}{new}"), width);
     }
     let actions = if read_only {
@@ -125,9 +129,11 @@ impl Page<'_> {
       "  n New  r Rename  x Terminate"
     };
     [
-      format!(" ↑↓ Move  PgUp/PgDn Page  Home/End Jump  Enter Open  / Search{actions}  Esc {back}"),
-      format!(" ↑↓ Move  Enter Open  / Search{actions}  Esc {back}"),
-      format!(" Enter Open  / Search{actions}  Esc {back}"),
+      format!(" ↑↓ Move  PgUp/PgDn Page  Home/End Jump  Enter Open  Space Actions  / Search{actions}  Esc {back}"),
+      format!(" ↑↓ Move  Enter Open  Space Actions  / Search{actions}  Esc {back}"),
+      format!(" Enter Open  Space Actions  / Search{actions}  Esc {back}"),
+      format!(" Enter Open  Space Actions  / Search  Esc {back}"),
+      format!(" ↵ Open  Space Actions  / Find  Esc {back}"),
       format!(" ↑↓ Move  Enter Open  / Search  Esc {back}"),
       format!(" ↵ Open  / Find  Esc {back}"),
       " ↵ Open  / Find  Esc".into(),
@@ -227,6 +233,49 @@ fn search_hint(width: usize) -> &'static str {
   .unwrap_or("Tab Keep  Esc")
 }
 
+pub(crate) enum SessionDialog<'a> {
+  Name(Option<&'a Target>, &'a Prompt, Option<&'a str>),
+  Terminate(&'a Target),
+}
+
+impl SessionDialog<'_> {
+  pub(crate) fn draw(&self, frame: &mut Frame, (columns, rows): (u16, u16), host: &str) {
+    let columns = if columns >= 26 && rows >= 8 {
+      (columns - 2).min(62)
+    } else {
+      columns
+    };
+    let height = rows.min(4);
+    let width = usize::from(columns);
+    let mut panel = Frame::new(columns, height);
+    match self {
+      Self::Name(target, input, notice) => {
+        let title = target.map_or_else(
+          || " New session name (blank = automatic)".into(),
+          |target| target_title("Rename", target, width),
+        );
+        panel.styled_text(0, 0, &fit(&title, width), TITLE);
+        if height >= 3 {
+          secondary(
+            &mut panel,
+            width,
+            height - 2,
+            "Enter Save   Esc Cancel",
+            *notice,
+          );
+        }
+        panel.labeled_prompt(" Name", input);
+      }
+      Self::Terminate(target) => confirm(&mut panel, target, width, height),
+    }
+    if height == 4 {
+      let row = if matches!(self, Self::Name(..)) { 1 } else { 2 };
+      panel.text(0, row, &fit(&format!(" Host   {host}"), width), false);
+    }
+    frame.popup(&panel);
+  }
+}
+
 impl NameEntry {
   fn frame(
     &mut self,
@@ -237,9 +286,10 @@ impl NameEntry {
   ) -> Frame {
     let width = usize::from(columns);
     let mut frame = Frame::new(columns, height);
-    if height >= 5 {
-      self
-        .picker
+    if height >= 5
+      && let Some(picker) = &mut self.picker
+    {
+      picker
         .page(sessions, height)
         .draw(&mut frame, width, active, true);
     }
@@ -262,6 +312,23 @@ impl NameEntry {
 }
 
 impl App<'_> {
+  pub(in crate::app) fn draw_session_dialog(&self, frame: &mut Frame) {
+    let dialog = match &self.overlay {
+      Overlay::SessionName(entry) if entry.picker.is_none() => {
+        let notice = (self.notice_kind == NoticeKind::Action
+          && Instant::now() < self.message_until)
+          .then_some(self.message.as_str());
+        SessionDialog::Name(entry.target.as_ref(), &entry.input, notice)
+      }
+      Overlay::KillSession {
+        target,
+        picker: None,
+      } => SessionDialog::Terminate(target),
+      _ => return,
+    };
+    dialog.draw(frame, self.size, self.host_label());
+  }
+
   pub(in crate::app) fn session_frame(&mut self) -> Option<Frame> {
     let (columns, height) = self.size;
     let width = usize::from(columns);
@@ -270,12 +337,15 @@ impl App<'_> {
       .then_some(self.message.as_str());
     let picker = match &mut self.overlay {
       Overlay::Sessions(picker) => picker,
-      Overlay::KillSession { target, .. } => {
+      Overlay::KillSession {
+        target,
+        picker: Some(_),
+      } => {
         let mut frame = Frame::new(columns, height);
         confirm(&mut frame, target, width, height);
         return Some(frame);
       }
-      Overlay::SessionName(entry) => {
+      Overlay::SessionName(entry) if entry.picker.is_some() => {
         return Some(entry.frame(self.size, &self.sessions, active, notice));
       }
       _ => return None,

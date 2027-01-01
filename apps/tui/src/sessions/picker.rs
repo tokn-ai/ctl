@@ -21,9 +21,10 @@ pub(crate) struct Picker {
   next_draw: Option<Instant>,
 }
 
-pub(super) enum Action {
+pub(in crate::app) enum Action {
   Stay,
   Close,
+  Actions(Option<Target>),
   Open(Target),
   New,
   Rename(Target),
@@ -226,6 +227,7 @@ impl Picker {
         }
         KeyCode::Esc if self.before_search.is_some() => self.clear_search(),
         KeyCode::Esc | KeyCode::Char('q') => return Action::Close,
+        KeyCode::Char(' ') => return Action::Actions(self.target(sessions)),
         KeyCode::Char('n' | '+') => return Action::New,
         KeyCode::Char('r') => return self.target(sessions).map_or(Action::Stay, Action::Rename),
         KeyCode::Char('x') => {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{input, test_daemon::TestDaemon};
-use crossterm::event::KeyModifiers;
-use ctmux_proto::{ClientMessage, SplitAxis, TerminalSize};
+use crossterm::event::{Event, KeyModifiers};
+use ctmux_proto::{ClientMessage, ServerMessage, SplitAxis, TerminalSize};
 use std::time::Duration;
 
 fn app(daemon: &TestDaemon, read_only: bool) -> App<'static> {
@@ -30,6 +30,162 @@ async fn create(daemon: &TestDaemon, name: &str) -> Result<String> {
       },
     )
     .await
+}
+
+#[tokio::test]
+async fn workspace_edits_leave_detached_sessions_without_viewers() -> Result<()> {
+  let daemon = TestDaemon::start().await?;
+  let id = create(&daemon, "before").await?;
+  let mut editor = app(&daemon, false);
+  let before = editor.session_view_by_id(&id).await?;
+  let target = Target {
+    id,
+    name: before.session_name.clone(),
+  };
+  editor
+    .edit_workspace_session(&target, &SessionEdit::Rename("after".into()))
+    .await?;
+  assert!(editor.view.is_none() && editor.panes.is_empty());
+  let after = editor.session_view_by_id(&target.id).await?;
+  assert_eq!(after.session_name, "after");
+  assert_eq!(after.view_id, before.view_id);
+  assert_eq!(after.layout, before.layout);
+  let ServerMessage::SessionClients { sessions } =
+    daemon.request(ClientMessage::ListSessionClients).await?
+  else {
+    panic!("expected client listing")
+  };
+  assert_eq!(sessions.len(), 1);
+  assert_eq!(sessions[0].session.session_id, target.id);
+  assert_eq!(sessions[0].unused(), Some(true));
+  // Reuse the old name. This also keeps the test daemon alive after the
+  // termination so the list can be checked without starting a new daemon.
+  let sibling = create(&daemon, "before").await?;
+  editor
+    .edit_workspace_session(&target, &SessionEdit::Terminate)
+    .await?;
+  assert!(editor.view.is_none() && editor.panes.is_empty());
+  wait_for_removal(&mut editor, &target.id).await?;
+  assert_eq!(editor.sessions.len(), 1);
+  assert_eq!(editor.sessions[0].session_id, sibling);
+  // Embedded daemons have no durable transcript. With no attached panes
+  // there is no local fallback to publish under this ID either.
+  assert!(editor.local_archives()?.is_empty());
+  Ok(())
+}
+
+#[tokio::test]
+async fn read_only_actions_and_prefix_hints_follow_the_configured_prefix() -> Result<()> {
+  let daemon = TestDaemon::start().await?;
+  let id = create(&daemon, "observing").await?;
+  let mut viewer = app(&daemon, true);
+  viewer.prefix = input::parse_prefix("Alt+x")?;
+  viewer.start(Some(id)).await?;
+  viewer.event(Event::Key(viewer.prefix.key)).await?;
+  let status = viewer.status();
+  assert!(
+    status.contains("Space Actions") && status.contains("d Detach"),
+    "{status}"
+  );
+  assert!(!status.contains("Split") && !status.contains("New") && !status.contains("Zoom"));
+  viewer.event(Event::Key(key(KeyCode::Char(' ')))).await?;
+  let frame = viewer.frame().text_rows().join("\n");
+  assert!(
+    frame.contains("Browse sessions") && frame.contains("Alt+x s"),
+    "{frame}"
+  );
+  assert!(!frame.contains("Rename") && !frame.contains("Terminate") && !frame.contains("Split"));
+  viewer.event(Event::Paste("terminate".into())).await?;
+  viewer.event(Event::Key(key(KeyCode::Enter))).await?;
+  assert!(
+    viewer
+      .frame()
+      .text_rows()
+      .join("\n")
+      .contains("No matching actions")
+  );
+  viewer
+    .event(Event::Key(KeyEvent::new(
+      KeyCode::Char('c'),
+      KeyModifiers::CONTROL,
+    )))
+    .await?;
+  assert!(viewer.action_menu.is_none() && matches!(viewer.overlay, Overlay::None));
+  viewer.detach().await;
+  Ok(())
+}
+
+#[tokio::test]
+async fn focus_changes_invalidate_pending_pane_actions_and_refresh_the_status_directory()
+-> Result<()> {
+  let daemon = TestDaemon::start().await?;
+  let id = create(&daemon, "dev").await?;
+  let mut owner = app(&daemon, false);
+  owner.start(Some(id)).await?;
+  let first = owner.focused.clone();
+  owner.split(SplitAxis::Horizontal).await?;
+  assert_ne!(owner.focused, first);
+  let cache = owner.panes[&first].control.state().shell_state_cache();
+  let mut state = cache.snapshot();
+  state.revision += 1;
+  state.cwd = Some("C:\\raw".into());
+  state.cwd_display = Some("/mnt/c/项目".into());
+  assert!(cache.apply_if_newer(state));
+  owner.size = (80, 18);
+  assert!(!owner.session_status().contains("项目"));
+  owner.event(Event::Key(owner.prefix.key)).await?;
+  owner.event(Event::Key(key(KeyCode::Char(' ')))).await?;
+  owner.event(Event::Paste("split below".into())).await?;
+  owner.focus_pane(first);
+  let error = owner
+    .event(Event::Key(key(KeyCode::Enter)))
+    .await
+    .unwrap_err();
+  assert!(
+    error.to_string().contains("focused pane changed"),
+    "{error}"
+  );
+  assert!(owner.action_menu.is_none());
+  assert_eq!(owner.panes.len(), 2);
+  let status = owner.session_status();
+  assert!(
+    status.contains("connected") && status.contains("pane 1") && status.contains("项目"),
+    "{status}"
+  );
+  assert!(!status.contains("raw"));
+  owner.detach().await;
+  Ok(())
+}
+
+#[tokio::test]
+async fn pane_confirmation_rejects_repeats_and_a_change_of_focus() -> Result<()> {
+  let daemon = TestDaemon::start().await?;
+  let id = create(&daemon, "dev").await?;
+  let mut owner = app(&daemon, false);
+  owner.start(Some(id)).await?;
+  let first = owner.focused.clone();
+  owner.split(SplitAxis::Horizontal).await?;
+  owner.event(Event::Key(owner.prefix.key)).await?;
+  owner.event(Event::Key(key(KeyCode::Char(' ')))).await?;
+  owner.event(Event::Paste("terminate pane".into())).await?;
+  owner.event(Event::Key(key(KeyCode::Enter))).await?;
+  let mut confirm = key(KeyCode::Char('y'));
+  confirm.kind = KeyEventKind::Repeat;
+  owner.event(Event::Key(confirm)).await?;
+  assert!(matches!(owner.overlay, Overlay::Kill(_)));
+  owner.focus_pane(first);
+  let error = owner
+    .event(Event::Key(key(KeyCode::Char('y'))))
+    .await
+    .unwrap_err();
+  assert!(
+    error.to_string().contains("Termination cancelled"),
+    "{error}"
+  );
+  assert!(matches!(owner.overlay, Overlay::None));
+  assert_eq!(owner.panes.len(), 2);
+  owner.detach().await;
+  Ok(())
 }
 
 #[tokio::test]
@@ -107,6 +263,11 @@ async fn kill_and_wait(daemon: &TestDaemon, manager: &mut App<'_>, existing: &st
       session: existing.to_owned(),
     })
     .await?;
+  wait_for_removal(manager, existing).await
+}
+
+// The daemon acknowledges termination before the last child process exits.
+async fn wait_for_removal(manager: &mut App<'_>, existing: &str) -> Result<()> {
   tokio::time::timeout(Duration::from_secs(3), async {
     loop {
       manager.list().await?;

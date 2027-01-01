@@ -207,7 +207,8 @@ async fn terminate_rejects_non_success_without_refreshing_or_replaying() -> Resu
     },
   );
   let mut app = App::new(PathBuf::new(), false, input::parse_prefix("Ctrl+b")?);
-  app.overlay = Overlay::Kill("selected-terminal".into());
+  app.focused = "selected-terminal".into();
+  app.execute(Action::KillPane).await?;
   app.transport = Some(&transport);
   let error = app
     .overlay_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
@@ -2983,7 +2984,7 @@ async fn program_status_follows_the_focused_terminal_including_live_updates() ->
   .await?;
   app.split(SplitAxis::Horizontal).await?;
   assert_ne!(first, app.focused);
-  assert_eq!(app.program_status(), "");
+  assert_eq!(app.shell_summary().program, "");
   app.panes[&first]
     .control
     .input(b"\x1b]7501;state=blocked:kind=auth:id=download\x07\n".to_vec())
@@ -2991,7 +2992,7 @@ async fn program_status_follows_the_focused_terminal_including_live_updates() ->
   app.execute(Action::NextPane).await?;
   assert_eq!(first, app.focused);
   timeout(Duration::from_secs(3), async {
-    while !app.program_status().contains("build needs auth") {
+    while !app.shell_summary().program.contains("build needs auth") {
       app.drain().await;
       tokio::time::sleep(Duration::from_millis(10)).await;
     }

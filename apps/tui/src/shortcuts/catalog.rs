@@ -55,6 +55,7 @@ pub(super) fn workspace(prefix: &str) -> Page {
           "Sessions",
           [
             ("Enter", "Open selected session"),
+            ("Space", "Host or session actions"),
             ("+", "New session on this host"),
             ("?", "Show shortcuts"),
             ("q / Esc", "Quit, keep sessions running"),
@@ -66,6 +67,15 @@ pub(super) fn workspace(prefix: &str) -> Page {
             ("Enter", "Connect or retry a host"),
             ("Enter", "Fold or expand an open host"),
             ("r", "Refresh host details"),
+          ],
+        ),
+        group(
+          "Actions",
+          [
+            ("Type", "Filter by action name"),
+            ("↑ ↓", "Select an action"),
+            ("Enter", "Run selected action"),
+            ("Esc", "Back"),
           ],
         ),
         group(
@@ -97,6 +107,7 @@ pub(super) fn terminal(prefix: &str, in_workspace: bool) -> Page {
         group(
           "Sessions",
           [
+            ("Space", "Pane and session actions"),
             ("s / w", "Browse sessions"),
             ("c", "New session"),
             ("n / p", "Next / previous session"),
@@ -117,6 +128,7 @@ pub(super) fn terminal(prefix: &str, in_workspace: bool) -> Page {
           "Session list · after s or w",
           [
             ("↑ ↓ / Enter", "Select / open session"),
+            ("Space", "Session actions"),
             ("/", "Search by name or ID"),
             ("Tab / Esc", "Keep / clear search"),
             ("n / +", "Create session"),

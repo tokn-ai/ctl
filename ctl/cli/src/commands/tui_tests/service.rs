@@ -5,7 +5,7 @@ use std::sync::{
   Arc,
   atomic::{AtomicUsize, Ordering},
 };
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 
 pub(super) const HOST: &str = "fixture-remote";
@@ -129,11 +129,10 @@ async fn serve(
         counts.services.fetch_add(1, Ordering::Release);
         ctl_ipc::write_frame(&mut stream, &ServerMessage::ServiceOpened).await?;
         stream.write_all(ctl_proto::IDENTITY_PREFACE).await?;
-        {
-          let (mut reader, mut writer) = stream.split();
-          ctl_proto::accept_identity_contract_with_client(&mut reader, &mut writer).await?;
-          ctl_proto::write_identity(&mut writer, identity).await?;
+        if !accept_identity(&mut stream).await? {
+          return Ok(());
         }
+        ctl_proto::write_identity(&mut stream, identity).await?;
         let mut service = UnixStream::connect(upstream).await?;
         tokio::io::copy_bidirectional(&mut stream, &mut service).await?;
         return Ok(());
@@ -142,5 +141,37 @@ async fn serve(
     };
     ctl_ipc::write_frame(&mut stream, &reply).await?;
   }
+  Ok(())
+}
+
+async fn accept_identity(stream: &mut UnixStream) -> std::io::Result<bool> {
+  let (reader, mut writer) = stream.split();
+  // Leaving the overview can cancel an inspection after the offer but
+  // before the client replies. Track bytes read so a partial frame still fails.
+  let mut reply = reader.take(u64::MAX);
+  match ctl_proto::accept_identity_contract_with_client(&mut reply, &mut writer).await {
+    Ok(_) => Ok(true),
+    Err(error)
+      if error.kind() == std::io::ErrorKind::UnexpectedEof && reply.limit() == u64::MAX =>
+    {
+      Ok(false)
+    }
+    Err(error) => Err(error),
+  }
+}
+
+#[tokio::test]
+async fn cancelled_identity_selection_is_distinct_from_a_truncated_frame() -> Result<()> {
+  let (mut client, mut server) = UnixStream::pair()?;
+  client.shutdown().await?;
+  assert!(!accept_identity(&mut server).await?);
+
+  let (mut client, mut server) = UnixStream::pair()?;
+  client.write_all(&[0, 0]).await?;
+  client.shutdown().await?;
+  assert_eq!(
+    accept_identity(&mut server).await.unwrap_err().kind(),
+    std::io::ErrorKind::UnexpectedEof
+  );
   Ok(())
 }

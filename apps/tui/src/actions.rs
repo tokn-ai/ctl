@@ -31,6 +31,7 @@ pub enum Action {
   PreviousSession,
   LastSession,
   Sessions,
+  Actions,
   Refresh,
   Archives,
   History {
@@ -114,6 +115,7 @@ pub fn resolve(key: KeyEvent) -> Option<Binding> {
     KeyCode::Char('p') => Action::PreviousSession,
     KeyCode::Char('l' | 'L') => Action::LastSession,
     KeyCode::Char('s' | 'w') => Action::Sessions,
+    KeyCode::Char(' ') => Action::Actions,
     KeyCode::Char('r') => Action::Refresh,
     KeyCode::Char('A') => Action::Archives,
     KeyCode::Char('[') => Action::History { page_back: false },
@@ -175,6 +177,7 @@ mod tests {
       (KeyCode::Char('L'), Action::LastSession),
       (KeyCode::Char('s'), Action::Sessions),
       (KeyCode::Char('w'), Action::Sessions),
+      (KeyCode::Char(' '), Action::Actions),
       (KeyCode::Char('r'), Action::Refresh),
       (KeyCode::Char('A'), Action::Archives),
       (KeyCode::Char('['), Action::History { page_back: false }),

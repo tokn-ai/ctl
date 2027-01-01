@@ -3,7 +3,7 @@ use super::{
   model::{Activity, Details, Inventory},
   overview::Mode,
 };
-use crate::render::fit;
+use crate::{app::SessionEdit, render::fit};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ctmux_proto::{
   CommandLine, ForegroundProcess, ProgramStatus, PromptPhase, ShellProcessState, ShellState,
@@ -42,6 +42,122 @@ fn screen(overview: &mut Overview, hosts: &[Host]) -> String {
   let rows = overview.rows(hosts);
   overview.sync(&rows);
   overview.frame(hosts, &rows).text_rows().join("\n")
+}
+
+fn choose(ui: &mut Overview, hosts: &mut [Host], query: &str) -> Option<Action> {
+  assert_eq!(ui.event(hosts, key(KeyCode::Char(' '))), None);
+  assert_eq!(ui.event(hosts, Event::Paste(query.into())), None);
+  ui.event(hosts, key(KeyCode::Enter))
+}
+
+#[test]
+fn actions_follow_the_selected_host_and_leave_search_spaces_alone() {
+  let mut ui = overview();
+  let mut hosts = [
+    host("Local", &[("same", "client side")]),
+    host("Remote", &[]),
+  ];
+  hosts[1].state = State::Saved;
+  ui.event(&mut hosts, key(KeyCode::Tab));
+  ui.event(&mut hosts, key(KeyCode::Char(' ')));
+  let menu = screen(&mut ui, &hosts);
+  assert!(menu.contains("Connect to host") && !menu.contains("Rename session"));
+  assert_eq!(
+    ui.event(&mut hosts, key(KeyCode::Enter)),
+    Some(Action::Connect(1))
+  );
+  hosts[1] = host("Remote", &[("same", "server side")]);
+  ui.event(&mut hosts, key(KeyCode::Char('/')));
+  for ch in "server side".chars() {
+    ui.event(&mut hosts, key(KeyCode::Char(ch)));
+  }
+  assert_eq!(ui.query(), "server side");
+  ui.event(&mut hosts, key(KeyCode::Esc));
+  ui.event(&mut hosts, key(KeyCode::End));
+  assert_eq!(
+    choose(&mut ui, &mut hosts, "split below"),
+    Some(Action::Split(
+      1,
+      "same".into(),
+      ctmux_proto::SplitAxis::Vertical
+    ))
+  );
+  assert_eq!(
+    choose(&mut ui, &mut hosts, "open session"),
+    Some(Action::Open(1, "same".into()))
+  );
+}
+
+#[test]
+fn workspace_rename_targets_one_host_and_never_replays_while_pending() {
+  let mut ui = overview();
+  let mut hosts = [
+    host("Local", &[("same", "repo")]),
+    host("Remote", &[("same", "repo")]),
+  ];
+  hosts[1].state = State::Snapshot;
+  ui.event(&mut hosts, key(KeyCode::End));
+  assert_eq!(choose(&mut ui, &mut hosts, "rename"), None);
+  let dialog = screen(&mut ui, &hosts);
+  assert!(dialog.contains("Rename repo (same)") && dialog.contains("Host   Remote"));
+  ui.event(
+    &mut hosts,
+    Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+  );
+  assert_eq!(ui.event(&mut hosts, key(KeyCode::Enter)), None);
+  assert!(screen(&mut ui, &hosts).contains("cannot be empty"));
+  assert_eq!(
+    ui.event(&mut hosts, Event::Paste("项目\nserver".into())),
+    None
+  );
+  assert_eq!(ui.event(&mut hosts, key(KeyCode::Enter)), None);
+  let dialog = screen(&mut ui, &hosts);
+  assert!(
+    dialog.contains("ASCII letters") && dialog.contains("项目 server"),
+    "{dialog}"
+  );
+  ui.event(
+    &mut hosts,
+    Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+  );
+  ui.event(&mut hosts, Event::Paste("repo-server".into()));
+  let Some(Action::Edit(1, target, edit)) = ui.event(&mut hosts, key(KeyCode::Enter)) else {
+    panic!("expected an edit scoped to the remote host")
+  };
+  assert_eq!(edit, SessionEdit::Rename("repo-server".into()));
+  for input in [
+    key(KeyCode::Enter),
+    key(KeyCode::Char('y')),
+    Event::Paste("rename".into()),
+    Event::Resize(50, 9),
+  ] {
+    assert_eq!(ui.event(&mut hosts, input), None);
+  }
+  assert!(screen(&mut ui, &hosts).contains("Renaming"));
+  ui.finish_edit(&mut hosts, (1, target, edit, Ok(())));
+  assert_eq!(hosts[1].inventory.sessions["same"].name, "repo-server");
+  assert_eq!(hosts[0].inventory.sessions["same"].name, "repo");
+  assert_eq!(ui.selected.as_ref().unwrap().host, 1);
+}
+
+#[test]
+fn vanished_sessions_never_retarget_an_open_menu_or_confirmation() {
+  let mut ui = overview();
+  let mut hosts = [host("Local", &[("first", "repo")])];
+  screen(&mut ui, &hosts);
+  ui.event(&mut hosts, key(KeyCode::Char(' ')));
+  hosts[0] = host("Local", &[("replacement", "repo")]);
+  screen(&mut ui, &hosts);
+  assert_eq!(ui.event(&mut hosts, key(KeyCode::Enter)), None);
+  assert!(screen(&mut ui, &hosts).contains("no longer exists"));
+  ui.event(&mut hosts, key(KeyCode::End));
+  choose(&mut ui, &mut hosts, "terminate");
+  assert!(screen(&mut ui, &hosts).contains("ALL panes"));
+  assert_eq!(ui.event(&mut hosts, Event::Paste("y".into())), None);
+  hosts[0] = host("Local", &[("third", "repo")]);
+  assert_eq!(ui.event(&mut hosts, key(KeyCode::Char('y'))), None);
+  assert!(screen(&mut ui, &hosts).contains("no longer exists"));
+  assert_eq!(hosts[0].inventory.sessions["third"].name, "repo");
 }
 
 fn report(records: serde_json::Value) -> Arc<ProgramStatus> {
@@ -277,7 +393,7 @@ fn untrusted_text_stays_literal_and_narrow_focus_retains_the_return_key() {
   let frame = screen(&mut ui, &hosts);
   assert!(!frame.contains(['\x1b', '\x07']));
   assert!(frame.contains("远端") && frame.contains("Build"));
-  for columns in 0..100 {
+  for columns in 0..=140 {
     let text = fit("多字节 mixed text", columns);
     assert!(text.width() <= columns);
     let line = focus_line(
@@ -285,12 +401,42 @@ fn untrusted_text_stays_literal_and_narrow_focus_retains_the_return_key() {
       "工作站",
       "a very long task",
       " | input",
+      "~/工作/项目",
       "Alt+x",
     );
     if columns >= 12 {
       assert!(line.contains("Alt+x d"));
       assert!(line.width() <= columns);
     }
+    if columns >= 96 {
+      assert!(
+        line.contains("Alt+x Space") && line.contains("Alt+x ? Shortcuts"),
+        "{line}"
+      );
+    }
+  }
+}
+
+#[test]
+fn workspace_hints_yield_to_zoom_and_pane_state_at_intermediate_widths() {
+  for width in [80, 96, 100, 110, 120] {
+    let line = focus_line(
+      width,
+      "Local",
+      "worker-2",
+      " | connected | pane 2/2 | ZOOM",
+      "/home/user/projects/frontend",
+      "Ctrl+a",
+    );
+    assert!(
+      line.contains("worker-2") && line.contains("pane 2/2 | ZOOM"),
+      "{line}"
+    );
+    assert!(
+      line.contains("Ctrl+a d Workspace") && line.contains("frontend"),
+      "{line}"
+    );
+    assert_eq!(line.width(), usize::from(width));
   }
 }
 
@@ -328,6 +474,9 @@ fn alert_navigation_wraps_across_folded_hosts_and_skips_ordinary_work() {
 
 #[test]
 fn long_paths_keep_the_project_and_control_characters_cannot_reorder_rows() {
+  for path in ["/parent/frontend/", r"C:\parent\frontend\"] {
+    assert!(super::directory(path, 8).contains("end"));
+  }
   let mut ui = overview();
   ui.size = (80, 6);
   let mut source = host("Local", &[("unix", "path\u{202e}"), ("win", "other")]);
@@ -351,7 +500,14 @@ fn long_paths_keep_the_project_and_control_characters_cannot_reorder_rows() {
     "{frame}"
   );
   assert!(!frame.contains('\u{202e}'));
-  let line = focus_line(58, "Remote", &"a".repeat(100), " | view only", "Ctrl+b");
+  let line = focus_line(
+    58,
+    "Remote",
+    &"a".repeat(100),
+    " | view only",
+    "~/work",
+    "Ctrl+b",
+  );
   assert!(line.contains("view only") && line.contains("Ctrl+b d"));
 }
 

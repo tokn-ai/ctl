@@ -3,6 +3,7 @@ use super::{
   model::Activity,
 };
 use crate::{
+  app::{SessionEdit, SessionTarget},
   input::Prefix,
   prompt::{Event as Edit, Prompt},
   shortcuts::Guide,
@@ -10,7 +11,11 @@ use crate::{
 use crossterm::event::{
   Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use ctmux_proto::SplitAxis;
 use std::collections::BTreeSet;
+
+#[path = "actions.rs"]
+mod actions;
 
 /// A host index is stable for this invocation. Daemon IDs are only meaningful
 /// inside that host and names can change while the cursor is on a row.
@@ -32,12 +37,18 @@ pub(super) enum Action {
   Connect(usize),
   Open(usize, String),
   New(usize, Option<String>),
+  Split(usize, String, SplitAxis),
+  Edit(usize, SessionTarget, SessionEdit),
 }
 
 pub(super) enum Mode {
   Browse,
   Search,
   Name(usize),
+  Actions(Box<actions::Actions>),
+  Rename(usize, SessionTarget),
+  Terminate(usize, SessionTarget),
+  Saving,
   Shortcuts(Box<Guide>),
 }
 
@@ -247,16 +258,23 @@ impl Overview {
   }
 
   pub fn event(&mut self, hosts: &mut [Host], event: Event) -> Option<Action> {
-    if let Mode::Shortcuts(guide) = &mut self.mode
-      && !matches!(event, Event::Resize(..))
-    {
+    if let Event::Resize(columns, rows) = event {
+      self.size = (columns, rows);
+      return None;
+    }
+    if matches!(
+      self.mode,
+      Mode::Actions(_) | Mode::Rename(..) | Mode::Terminate(..) | Mode::Saving
+    ) {
+      return self.action_event(hosts, &event);
+    }
+    if let Mode::Shortcuts(guide) = &mut self.mode {
       if guide.event(&event, self.size) {
         self.mode = Mode::Browse;
       }
       return None;
     }
     match event {
-      Event::Resize(columns, rows) => self.size = (columns, rows),
       Event::Key(key) if key.kind != KeyEventKind::Release => return self.key(hosts, key),
       Event::Paste(text) if !matches!(self.mode, Mode::Browse) => self.prompt.paste(&text),
       Event::Mouse(mouse) if !matches!(self.mode, Mode::Name(_)) => {
@@ -343,23 +361,24 @@ impl Overview {
         self.selected = None;
       }
       KeyCode::Enter => return self.activate(hosts),
+      KeyCode::Char(' ') => self.open_actions(hosts),
       KeyCode::Char('!') => self.next_alert(hosts),
       KeyCode::Char('+') => self.name(self.selected.as_ref()?.host),
-      KeyCode::Char('r') => {
-        let host = self.selected.as_ref()?.host;
-        match hosts[host].state {
-          State::Live => {
-            for session in hosts[host].inventory.sessions.values_mut() {
-              session.checked = None;
-            }
-          }
-          State::Saved => {
-            self.notice = Some(" Press Enter to connect to this host".into());
-          }
-          State::Failed(_) | State::Snapshot => return Some(Action::Connect(host)),
+      KeyCode::Char('r') => return self.refresh(hosts, self.selected.as_ref()?.host),
+      _ => {}
+    }
+    None
+  }
+
+  fn refresh(&mut self, hosts: &mut [Host], host: usize) -> Option<Action> {
+    match hosts[host].state {
+      State::Live => {
+        for session in hosts[host].inventory.sessions.values_mut() {
+          session.checked = None;
         }
       }
-      _ => {}
+      State::Saved => self.notice = Some(" Press Enter to connect to this host".into()),
+      State::Failed(_) | State::Snapshot => return Some(Action::Connect(host)),
     }
     None
   }

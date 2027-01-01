@@ -94,6 +94,79 @@ async fn detach(tui: &mut Tui) -> Result<()> {
   Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_actions_filter_locally_and_rename_without_switching_panes() -> Result<()> {
+  let mut daemon = TestDaemon::start().await?;
+  let id = daemon
+    .create_echo_session("work", "first", canvas())
+    .await?;
+  let mut tui = Tui::start(&daemon, &id, COLUMNS, ROWS).await?;
+  input(&mut tui, "first", "spaces still work").await?;
+  let before = view(&daemon, &id).await?;
+  tui.send(b"\x02")?;
+  tui
+    .wait_screen("prefix advertises actions", |s| {
+      footer(s).contains("Space Actions") && footer(s).contains("s Sessions")
+    })
+    .await?;
+  tui.send(b" ")?;
+  tui
+    .wait_screen("terminal menu shows configured bindings", |s| {
+      s.contains("Rename session") && s.contains("Ctrl+b %") && s.contains("Type to filter")
+    })
+    .await?;
+  tui.send(b"\x1b[200~ReNaMe\n\x1b[201~")?;
+  tui
+    .wait_screen("pasted newline only filters", |s| {
+      s.cursor_visible && s.contains("Filter:ReNaMe") && !s.contains("Split right")
+    })
+    .await?;
+  tui.resize(44, 9)?;
+  tui
+    .wait_screen("compact menu retains the action and status", |s| {
+      s.columns == 44 && s.contains("› Rename session") && footer(s).contains("connected")
+    })
+    .await?;
+  tui.send(b"\r")?;
+  tui
+    .wait_screen(
+      "rename is prefilled and pinned to the active session",
+      |s| s.contains("Name:work") && s.contains(&id[..8]),
+    )
+    .await?;
+  tui.send(b"\x15after-menu\r")?;
+  tui
+    .wait_screen("rename returns to the same terminal", |s| {
+      footer(s).contains("after-menu") && !s.contains("Enter Save")
+    })
+    .await?;
+  tui.resize(COLUMNS, ROWS)?;
+  input(&mut tui, "first", "after-menu").await?;
+  let after = view(&daemon, &id).await?;
+  assert_eq!(after.session_name, "after-menu");
+  assert_eq!(after.session_id, before.session_id);
+  assert_eq!(
+    after.terminals[0].terminal_id,
+    before.terminals[0].terminal_id
+  );
+  tui.send(b"\x02 terminate session\r")?;
+  tui
+    .wait_screen("session termination needs explicit confirmation", |s| {
+      s.contains("Terminate session after-menu") && s.contains("ALL panes")
+    })
+    .await?;
+  tui.send(b"\x1b[200~y\n\x1b[201~\x1b")?;
+  tui
+    .wait_screen("escape cancels the action", |s| !s.contains("ALL panes"))
+    .await?;
+  input(&mut tui, "first", "still-running").await?;
+  assert!(!tui.screen().contains("first:ReNaMe"));
+  detach(&mut tui).await?;
+  drop(tui);
+  daemon.shutdown().await?;
+  Ok(())
+}
+
 fn pane_rows(screen: &Screen, pane: &PaneGeometry) -> Vec<String> {
   screen.rows[usize::from(pane.top)..usize::from(pane.top + pane.rows)]
     .iter()

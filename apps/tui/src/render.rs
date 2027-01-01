@@ -54,6 +54,24 @@ pub(crate) fn fit(text: &str, width: usize) -> String {
   output
 }
 
+/// Take one display line, preferring word boundaries and advancing even
+/// when the first glyph is wider than a very small terminal.
+pub(crate) fn wrap(text: &str, width: usize) -> (&str, &str) {
+  let mut used = 0;
+  for (i, ch) in text.char_indices() {
+    used += ch.width().unwrap_or(0);
+    if i > 0 && used > width {
+      let end = if ch == ' ' {
+        i
+      } else {
+        text[..i].rfind(' ').unwrap_or(i)
+      };
+      return (&text[..end], text[end..].trim_start());
+    }
+  }
+  (text, "")
+}
+
 /// Pad a clipped label to its terminal cell width, including wide characters.
 pub(crate) fn column(text: &str, width: usize) -> String {
   let mut text = fit(text, width);
@@ -573,6 +591,56 @@ impl Frame {
       self.text(0, u16::try_from(row).expect("bounded row"), line, true);
     }
   }
+
+  /// Composite a client-side dialog without changing the pane canvas. A wide
+  /// glyph intersected by either edge must be erased on *both* cells.
+  pub(crate) fn popup(&mut self, panel: &Self) {
+    if panel.columns == 0 || panel.rows == 0 {
+      self.cursor = None;
+      return;
+    }
+    let x = (self.columns - panel.columns) / 2;
+    let y = (self.rows - panel.rows) / 2;
+    let border = u16::from(x > 0 && y > 0);
+    let left = x - border;
+    let right = x + panel.columns + border;
+    let blank = Pixel {
+      ch: ' ',
+      width: 1,
+      ..Pixel::default()
+    };
+    for row in y - border..y + panel.rows + border {
+      let line = usize::from(row) * usize::from(self.columns);
+      if left > 0 && self.cells[line + usize::from(left - 1)].width == 2 {
+        self.set(left - 1, row, blank);
+      }
+      if right < self.columns && self.cells[line + usize::from(right)].width == 0 {
+        self.set(right, row, blank);
+      }
+      if row < y || row == y + panel.rows {
+        let (start, end) = if row < y {
+          ('╭', '╮')
+        } else {
+          ('╰', '╯')
+        };
+        self.set(left, row, Pixel { ch: start, ..blank });
+        self.cells[line + usize::from(x)..line + usize::from(right - 1)]
+          .fill(Pixel { ch: '─', ..blank });
+        self.set(right - 1, row, Pixel { ch: end, ..blank });
+      } else {
+        if border > 0 {
+          for col in [left, right - 1] {
+            self.set(col, row, Pixel { ch: '│', ..blank });
+          }
+        }
+        let start = usize::from(row - y) * usize::from(panel.columns);
+        let dest = line + usize::from(x);
+        let len = usize::from(panel.columns);
+        self.cells[dest..dest + len].copy_from_slice(&panel.cells[start..start + len]);
+      }
+    }
+    self.cursor = panel.cursor.map(|(cx, cy)| (x + cx, y + cy));
+  }
 }
 
 fn badge_bounds(
@@ -825,6 +893,23 @@ fn style(output: &mut impl Write, pen: &avt::Pen) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn popup_erases_wide_glyphs_across_both_edges_and_maps_the_cursor() {
+    let mut frame = Frame::new(12, 5);
+    frame.text(0, 2, "ab界1234界cd", false);
+    frame.text(0, 4, "still live", false);
+    let mut panel = Frame::new(4, 1);
+    panel.text(0, 0, "edit", false);
+    panel.cursor = Some((3, 0));
+    frame.popup(&panel);
+    let rows = frame.text_rows();
+    assert_eq!(rows[1], "   ╭────╮   ");
+    assert_eq!(rows[2], "ab │edit│ cd");
+    assert_eq!(rows[3], "   ╰────╯   ");
+    assert_eq!(rows[4], "still live  ");
+    assert_eq!(frame.cursor, Some((7, 2)));
+  }
 
   fn number_view(columns: u16, rows: u16) -> ViewInfo {
     use ctmux_proto::{SplitAxis, TerminalSize, ViewLayout};

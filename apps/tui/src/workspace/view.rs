@@ -3,7 +3,10 @@ use super::{
   model::Activity,
   overview::{Mode, Overview, Row, Target},
 };
-use crate::render::{Frame, column, fit};
+use crate::{
+  app::SessionDialog,
+  render::{Frame, column, fit},
+};
 use ctl_core::presence::display_label;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -12,7 +15,7 @@ const MUTED: &str = "\x1b[2m";
 const SELECTED: &str = "\x1b[7m";
 const WARNING: &str = "\x1b[1;33m";
 
-fn directory(path: &str, width: usize) -> String {
+pub(crate) fn directory(path: &str, width: usize) -> String {
   let path = display_label(path);
   if path.width() <= width {
     return column(&path, width);
@@ -28,7 +31,10 @@ fn directory(path: &str, width: usize) -> String {
     start = i;
   }
   let suffix = &path[start..];
-  let suffix = suffix.find(['/', '\\']).map_or(suffix, |i| &suffix[i..]);
+  let suffix = suffix
+    .trim_end_matches(['/', '\\'])
+    .find(['/', '\\'])
+    .map_or(suffix, |i| &suffix[i..]);
   column(&format!("…{suffix}"), width)
 }
 
@@ -115,10 +121,11 @@ impl Overview {
         if selected { SELECTED } else { style },
       );
     }
-    if height > 1 || self.prompt.is_active() {
+    if height > 1 || self.prompt.is_active() && height > 0 {
       match self.mode {
-        Mode::Shortcuts(_) => unreachable!("shortcuts use the full screen"),
-        Mode::Browse => {
+        Mode::Shortcuts(_) => unreachable!("full-screen dialog"),
+        Mode::Rename(..) | Mode::Terminate(..) => {}
+        Mode::Browse | Mode::Actions(_) | Mode::Saving => {
           let text = self.notice.clone().unwrap_or_else(|| self.hints(hosts));
           frame.text(0, height - 1, &fit(&text, width), true);
         }
@@ -135,6 +142,19 @@ impl Overview {
           frame.labeled_prompt(&label, &self.prompt);
         }
       }
+    }
+    match &self.mode {
+      Mode::Actions(actions) => actions.menu.draw(&mut frame, self.size),
+      Mode::Rename(host, target) => SessionDialog::Name(
+        Some(target),
+        &self.prompt,
+        self.notice.as_deref(),
+      )
+      .draw(&mut frame, self.size, &hosts[*host].name),
+      Mode::Terminate(host, target) => {
+        SessionDialog::Terminate(target).draw(&mut frame, self.size, &hosts[*host].name);
+      }
+      _ => {}
     }
     frame
   }
@@ -204,11 +224,13 @@ impl Overview {
     let width = usize::from(self.size.0);
     [
       format!(
-        " ↑↓ Move  Tab Host  Enter {action}  / Search  + New  r Refresh  ? Shortcuts  q Quit"
+        " ↑↓ Move  Tab Host  Enter {action}  Space Actions  / Search  + New  r Refresh  ? Shortcuts  q Quit"
       ),
-      format!(" ↑↓ Move  Enter {action}  / Search  + New  ? Shortcuts  q Quit"),
-      format!(" ↵ {action}  / Find  + New  ? Help  q Quit"),
-      format!(" ↵ {action}  / Find  ? Help"),
+      format!(" ↑↓ Move  Enter {action}  Space Actions  / Search  + New  ? Shortcuts  q Quit"),
+      format!(" ↵ {action}  Space Actions  / Find  + New  ? Help  q Quit"),
+      format!(" ↵ {action}  Space Actions  / Find  ? Help"),
+      format!(" ↵ {action}  Space Actions  ? Help"),
+      format!(" ↵ {action}  Space  ?"),
       format!(" ? Help  ↵ {action}"),
     ]
     .into_iter()
@@ -217,18 +239,45 @@ impl Overview {
   }
 }
 
-/// Reserve space for the way back even with a long session or host name.
-pub(crate) fn focus_line(width: u16, host: &str, name: &str, status: &str, prefix: &str) -> String {
+/// Keep the workspace return key visible even on a narrow terminal. The
+/// optional directory uses the remaining space after identity and warnings.
+pub(crate) fn focus_line(
+  width: u16,
+  host: &str,
+  name: &str,
+  status: &str,
+  cwd: &str,
+  prefix: &str,
+) -> String {
   let width = usize::from(width);
-  let back = match width {
-    0..=43 => format!(" {prefix} d "),
-    44..=79 => format!(" {prefix} d Workspace "),
-    _ => format!(" {prefix} ? Shortcuts   {prefix} d Workspace "),
+  // Shorten hints before clipping a pane number, zoom or permission state.
+  // Reserve a recognizable session label and the end of the project path.
+  let identity = (host.width() + name.width() + 4).clamp(12, 24);
+  let folder = if cwd.is_empty() {
+    0
+  } else {
+    2 + cwd.width().min(9)
   };
+  let budget = width.saturating_sub(identity + status.width() + folder);
+  let back = [
+    format!(" {prefix} Space Actions   {prefix} ? Shortcuts   {prefix} d Workspace "),
+    format!(" {prefix} Space   {prefix} ? Shortcuts   {prefix} d Workspace "),
+    format!(" {prefix} Space Actions   {prefix} d Workspace "),
+    format!(" {prefix} Space   {prefix} d Workspace "),
+    format!(" {prefix} d Workspace "),
+  ]
+  .into_iter()
+  .find(|hint| hint.width() <= budget)
+  .unwrap_or_else(|| format!(" {prefix} d "));
   let left = width.saturating_sub(back.width());
-  let host = fit(host, left / 3);
-  let room = left.saturating_sub(status.width()).max(left / 2);
+  let room = left.saturating_sub(status.width()).max(left.min(12));
+  let host = fit(host, room.saturating_sub(name.width() + 4).max(room / 3));
   let label = fit(&format!(" {host} / {name}"), room);
-  let line = format!("{}{back}", column(&format!("{label}{status}"), left));
-  fit(&line, width)
+  let mut line = format!("{label}{status}");
+  let spare = left.saturating_sub(line.width());
+  if !cwd.is_empty() && spare >= 7 {
+    line.push_str("  ");
+    line.push_str(&directory(cwd, spare - 2));
+  }
+  fit(&format!("{}{back}", column(&line, left)), width)
 }

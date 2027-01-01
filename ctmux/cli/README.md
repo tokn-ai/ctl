@@ -7,6 +7,7 @@ Once the packages are published, install the client and its companion daemon:
 
 ```sh
 cargo install --locked ctmux-cli ctmuxd
+ctmux workspace
 ctmux new -s work
 ctmux --resume
 ctmux ls
@@ -15,6 +16,12 @@ ctmux clients work --json
 ctmux state work --json
 ctmux attach -t work
 ```
+
+`ctmux workspace` opens the [session overview](../../apps/tui/README.md#workspace).
+Install `ctl-cli` beside `ctmux` to include saved hosts. With `-S PATH` or
+without the companion `ctl` binary, the workspace uses the local endpoint.
+Press **Enter** to connect or open a session, **/** to search, **+** to
+create, and **Ctrl+B d** to return from a focused terminal.
 
 `ctmux ls` shows how many client processes are viewing each session.
 `ctmux clients [SESSION]` lists their reported application and device names

@@ -16,6 +16,7 @@ mod existing_master_tests;
 mod reconnect;
 #[cfg(all(test, unix, ctl_repository_tui_tests))]
 mod tui_tests;
+mod workspace;
 
 fn validate_local_command_target(arguments: &Arguments) -> Result<(), CliError> {
   let error = match &arguments.command {
@@ -94,6 +95,17 @@ fn validate_arguments(arguments: &Arguments) -> Result<(), CliError> {
 
 pub async fn run(arguments: Arguments) -> Result<i32, CliError> {
   validate_arguments(&arguments)?;
+  if !arguments.has_remote_target() && arguments.method.is_none() {
+    match &arguments.command {
+      Command::Workspace { prefix } => return workspace::run(prefix).await,
+      Command::Ctmux {
+        command: ctmux_cli::Command::Workspace,
+      } => {
+        return workspace::run("Ctrl+b").await;
+      }
+      _ => {}
+    }
+  }
   if let Some(result) = crate::history::dispatch(&arguments.command) {
     result.map_err(CliError::History)?;
     return Ok(0);
@@ -241,6 +253,9 @@ async fn run_selected(
     }
     Command::Pane(pane) => ctmux_cli::run(pane.into(), connector).await?,
     Command::Session(session) => ctmux_cli::run(session.into(), connector).await?,
+    Command::Workspace { prefix } => {
+      ctmux_cli::run_workspace(connector, &prefix, Vec::new()).await?;
+    }
     Command::Ctmux { command } => {
       ctmux_cli::run(command, connector).await?;
     }
@@ -303,9 +318,10 @@ async fn run_shell(
 fn validate_terminal_command(command: &Command) -> Result<(), CliError> {
   if matches!(
     command,
-    Command::Ctmux {
-      command: ctmux_cli::Command::Resume
-    }
+    Command::Workspace { .. }
+      | Command::Ctmux {
+        command: ctmux_cli::Command::Resume | ctmux_cli::Command::Workspace
+      }
   ) {
     require_terminal()?;
   }

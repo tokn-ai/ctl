@@ -10,12 +10,17 @@ pub use commands::{
   CapturePane, CommandError, ConnectFuture, Connector, Events, ListPanes, LocalConnector,
   PaneCommand, SendPane, WatchPane, attach_session, new_session, new_session_with_shell, panes,
   resolve_session, run, run_tui, run_tui_with_startup, run_tui_with_startup_and_settings,
+  run_workspace, workspace_host,
 };
-pub use ctmux_tui::{Settings, StartupMode};
+pub use ctmux_tui::{Settings, StartupMode, validate_prefix};
 
 /// Canonical ctmux commands, independent of how the daemon is reached.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+  /// Browse and open sessions across your local and saved hosts.
+  #[command(long_flag = "workspace")]
+  Workspace,
+
   /// Pick an existing session, creating a shell only when none are running.
   #[command(long_flag = "resume")]
   Resume,

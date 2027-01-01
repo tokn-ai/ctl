@@ -1,5 +1,6 @@
 use super::*;
 use crate::{input, test_daemon::TestDaemon};
+use crossterm::event::KeyModifiers;
 use ctmux_proto::{ClientMessage, SplitAxis, TerminalSize};
 use std::time::Duration;
 
@@ -41,7 +42,9 @@ async fn resume_lists_existing_work_without_attachment_and_empty_resume_creates_
   assert!(manager.view.is_none());
   assert!(manager.panes.is_empty());
   assert_eq!(manager.sessions.len(), 1);
-  assert!(matches!(&manager.overlay, Overlay::Sessions(Some(id)) if id == &existing));
+  assert!(
+    matches!(&manager.overlay, Overlay::Sessions(picker) if picker.selected_id() == Some(existing.as_str()))
+  );
   assert!(
     manager
       .session_overlay_key(key(KeyCode::Esc))
@@ -65,7 +68,7 @@ async fn blank_creation_uses_daemon_names_while_blank_rename_keeps_the_existing_
   let mut manager = app(&daemon, false);
   manager.start_resume().await?;
   manager.session_overlay_key(key(KeyCode::Char('n'))).await?;
-  assert!(manager.session_overlay_lines()[0].contains("blank = automatic"));
+  assert!(manager.frame().text_rows()[0].contains("blank = automatic"));
   manager.session_overlay_key(key(KeyCode::Enter)).await?;
   let generated = manager.view.as_ref().unwrap().clone();
   assert_ne!(generated.session_id, existing);
@@ -98,26 +101,10 @@ async fn blank_creation_uses_daemon_names_while_blank_rename_keeps_the_existing_
   Ok(())
 }
 
-#[tokio::test]
-async fn manager_rejects_read_only_mutations_and_pins_disappeared_targets() -> Result<()> {
-  let daemon = TestDaemon::start().await?;
-  let existing = create(&daemon, "reused-name").await?;
-  create(&daemon, "keeper").await?;
-  let mut observer = app(&daemon, true);
-  observer.start_resume().await?;
-  for code in ['n', 'r', 'x'] {
-    observer
-      .session_overlay_key(key(KeyCode::Char(code)))
-      .await?;
-    assert!(matches!(&observer.overlay, Overlay::Sessions(Some(id)) if id == &existing));
-    assert!(observer.message.contains("read only"));
-  }
-  let mut manager = app(&daemon, false);
-  manager.start_resume().await?;
-  manager.session_overlay_key(key(KeyCode::Char('x'))).await?;
+async fn kill_and_wait(daemon: &TestDaemon, manager: &mut App<'_>, existing: &str) -> Result<()> {
   daemon
     .request(ClientMessage::KillSession {
-      session: existing.clone(),
+      session: existing.to_owned(),
     })
     .await?;
   tokio::time::timeout(Duration::from_secs(3), async {
@@ -134,6 +121,66 @@ async fn manager_rejects_read_only_mutations_and_pins_disappeared_targets() -> R
     }
   })
   .await??;
+  Ok(())
+}
+
+#[tokio::test]
+async fn a_session_named_after_an_expired_id_cannot_receive_a_stale_picker_action() -> Result<()> {
+  let daemon = TestDaemon::start().await?;
+  let id = create(&daemon, "original").await?;
+  let mut manager = app(&daemon, false);
+  manager.start_resume().await?;
+  // Changes arrive between list refreshes. GetView now resolves the old ID as a name.
+  let replacement = create(&daemon, &id).await?;
+  let mut other = app(&daemon, false);
+  kill_and_wait(&daemon, &mut other, &id).await?;
+  assert_eq!(manager.get_view(&id).await?.session_id, replacement);
+
+  let error = manager
+    .session_overlay_key(key(KeyCode::Enter))
+    .await
+    .unwrap_err();
+  assert!(error.to_string().contains("no longer exists"));
+  assert!(manager.view.is_none());
+  manager.session_overlay_key(key(KeyCode::Char('r'))).await?;
+  manager.session_overlay_key(key(KeyCode::Char('2'))).await?;
+  manager.session_overlay_key(key(KeyCode::Enter)).await?;
+  assert!(matches!(manager.overlay, Overlay::SessionName(_)));
+  assert!(manager.message.contains("no longer exists"));
+  manager.session_overlay_key(key(KeyCode::Esc)).await?;
+  manager.session_overlay_key(key(KeyCode::Char('x'))).await?;
+  manager
+    .session_overlay_key(key(KeyCode::Char('y')))
+    .await
+    .unwrap_err();
+
+  other.list().await?;
+  assert_eq!(other.sessions.len(), 1);
+  assert_eq!(other.sessions[0].session_id, replacement);
+  assert_eq!(other.sessions[0].name, id);
+  Ok(())
+}
+
+#[tokio::test]
+async fn manager_rejects_read_only_mutations_and_pins_disappeared_targets() -> Result<()> {
+  let daemon = TestDaemon::start().await?;
+  let existing = create(&daemon, "reused-name").await?;
+  create(&daemon, "keeper").await?;
+  let mut observer = app(&daemon, true);
+  observer.start_resume().await?;
+  for code in ['n', 'r', 'x'] {
+    observer
+      .session_overlay_key(key(KeyCode::Char(code)))
+      .await?;
+    assert!(
+      matches!(&observer.overlay, Overlay::Sessions(picker) if picker.selected_id() == Some(existing.as_str()))
+    );
+    assert!(observer.message.contains("read only"));
+  }
+  let mut manager = app(&daemon, false);
+  manager.start_resume().await?;
+  manager.session_overlay_key(key(KeyCode::Char('x'))).await?;
+  kill_and_wait(&daemon, &mut manager, &existing).await?;
   let replacement = create(&daemon, "reused-name").await?;
   manager.list().await?;
   let error = manager
@@ -141,7 +188,9 @@ async fn manager_rejects_read_only_mutations_and_pins_disappeared_targets() -> R
     .await
     .unwrap_err();
   assert!(super::super::session_not_found(&error));
-  assert!(matches!(&manager.overlay, Overlay::Sessions(Some(id)) if id == &existing));
+  assert!(
+    matches!(&manager.overlay, Overlay::Sessions(picker) if picker.selected_id() == Some(existing.as_str()))
+  );
   assert!(
     manager
       .sessions
@@ -205,7 +254,8 @@ async fn cancelling_termination_preserves_panes_and_confirming_active_returns_em
   owner.session_overlay_key(key(KeyCode::Char('x'))).await?;
   assert!(
     owner
-      .session_overlay_lines()
+      .frame()
+      .text_rows()
       .iter()
       .any(|line| line.contains("ALL panes"))
   );
@@ -220,7 +270,7 @@ async fn cancelling_termination_preserves_panes_and_confirming_active_returns_em
   assert!(owner.view.is_none());
   assert!(owner.panes.is_empty());
   assert_eq!(owner.sessions, []);
-  assert!(matches!(owner.overlay, Overlay::Sessions(None)));
+  assert!(matches!(owner.overlay, Overlay::Sessions(ref picker) if picker.selected_id().is_none()));
   assert!(owner.message.contains("could not save archive"));
   assert!(owner.session_overlay_key(key(KeyCode::Esc)).await?.unwrap());
   Ok(())

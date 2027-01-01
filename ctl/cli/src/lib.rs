@@ -117,7 +117,7 @@ enum Command {
     #[command(subcommand)]
     command: host::Command,
   },
-  /// Experiment with machine directories, local SSH routes and public-key enrollment.
+  /// Experiment with machine directories, signed groups, local SSH routes and key approval.
   Mesh {
     #[command(subcommand)]
     command: mesh::Command,

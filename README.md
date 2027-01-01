@@ -950,11 +950,11 @@ can be ended.
 
 ### Experimental SSH mesh
 
-`ctl mesh init NAME` opts the current CLI profile into a replicated directory
-of machine IDs and names. Each machine keeps its own SSH keys, routes and
-Tailscale identity. A paired router can review a new device's public key
-and install it on a Unix destination after explicit approval.
-See the [mesh walkthrough](docs/mesh.md) for pairing, fallback and revocation.
+`ctl mesh init NAME` enables an experimental [machine directory](docs/mesh.md)
+for this CLI profile. Each machine keeps its own SSH private keys, routes and
+Tailscale identity. Optionally [create a signed mesh](docs/mesh-groups.md)
+to separate controllers, targets, replicas, routers and SSH approvers by group.
+Unix targets can accept expiring SSH keys or short-lived OpenSSH certificates.
 
 ### Local diagnostics and audit
 

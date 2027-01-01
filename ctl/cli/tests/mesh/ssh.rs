@@ -9,6 +9,9 @@ use uuid::Uuid;
 
 use super::{Profile, success};
 
+#[path = "managed.rs"]
+mod managed;
+
 impl Profile {
   fn machine(name: &str) -> (Self, String) {
     let profile = Self::new();
@@ -377,7 +380,7 @@ fn peer_selection_and_private_store_fail_closed() {
     &expect,
   ];
   server.fails(
-    &["mesh", "peer", "--protocol", "1.0.2", "--expect", &id],
+    &["mesh", "peer", "--protocol", "1.0.3", "--expect", &id],
     "incompatible",
   );
   server.fails(&args, "identity");

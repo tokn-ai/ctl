@@ -4,7 +4,7 @@ use ctl_core::protocol::ProtocolVersion;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Error, Request, VERSION};
+use super::{Error, Request, VERSION, policy::Trust};
 
 const MAX_PEERS: usize = 256;
 const MAX_ROUTES: usize = 8;
@@ -98,6 +98,8 @@ pub(super) struct State {
   pub peers: Vec<Peer>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub pending: Vec<Request>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub trust: Option<Trust>,
 }
 
 fn validate_machines<'a>(
@@ -128,6 +130,7 @@ impl State {
       },
       peers: Vec::new(),
       pending: Vec::new(),
+      trust: None,
     }
   }
 
@@ -136,6 +139,12 @@ impl State {
       return Err(Error::Invalid("Unsupported mesh store version."));
     }
     validate_machines(&self.local, self.peers.iter().map(|peer| &peer.machine))?;
+    if let Some(trust) = &self.trust {
+      trust.check()?;
+      if trust.local() != self.local.machine_id {
+        return Err(Error::Identity);
+      }
+    }
     let mut hosts = HashSet::new();
     for binding in self.peers.iter().filter_map(|peer| peer.binding.as_ref()) {
       binding.validate()?;
@@ -147,9 +156,19 @@ impl State {
     }
     let mut requests = HashSet::new();
     for request in &self.pending {
+      if let Some(trust) = &self.trust {
+        request
+          .authorize(trust)?
+          .require(trust.local(), super::policy::Role::Approve)?;
+      } else if request.group().is_some() {
+        return Err(Error::Protocol);
+      }
       let requester = request.requester.machine_id;
       request.validate(request.target_id)?;
-      self.peer(&request.target_id.to_string())?.binding()?;
+      let target = self.peer(&request.target_id.to_string())?;
+      if self.trust.is_none() {
+        target.binding()?;
+      }
       if requester == self.local.machine_id
         || !requests.insert((request.target_id, requester))
         || requests.len() > 32
@@ -216,6 +235,9 @@ impl State {
     directory: Directory,
     verified: Option<(Uuid, Binding)>,
   ) -> Result<(), Error> {
+    if self.trust.is_some() {
+      return Err(Error::Permission);
+    }
     if directory.protocol_version != VERSION {
       return Err(Error::Protocol);
     }

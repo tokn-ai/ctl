@@ -66,6 +66,22 @@ public-key request files carry the same version. Older CLIs without this
 contract cannot join the experiment. Existing SSH and daemon contracts
 and product versions are unchanged.
 
+`ctl_mesh` **1.0.2** (build 2) adds [signed groups](mesh-groups.md). The CLI
+still advertises and speaks 1.0.1 (build 1) for unsigned directory profiles.
+Creating or joining a signed mesh selects 1.0.2 and rejects unsigned
+exchanges with no retry on 1.0.1. Older binaries cannot read the additional
+trust state. The 64 KiB framing and destination and account pins are unchanged.
+
+The signed mode adds a device-signed challenge, a signed call binding its
+target, group, revision, member, operation and nonces, and a signed receipt.
+Pair verifies a device without disclosing a directory. Pull and push transfer
+owner-signed, recipient-scoped revisions. Submit and key operations carry
+signed controller requests and grants require a UTC expiry. Shell preflight
+returns a single-use ticket for `enter`. Offline artifacts include signed
+device cards, recovery-signed ownership, scoped policy updates and signed key
+requests. OpenSSH verifies user certificates independently. Product versions,
+ordinary SSH, agent, helper, desktop and daemon contracts are unchanged.
+
 `ctream_sdk` starts at 1.0.1 (build 1) for local automation clients invoking
 the `ctream` executable. The SDK selects `do TARGET --protocol 1.0.1` and
 optionally `--window ID`. The CLI reads one JSON operation from stdin and

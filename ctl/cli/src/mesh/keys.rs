@@ -3,6 +3,11 @@
 
 use std::path::Path;
 
+#[cfg(unix)]
+mod managed;
+#[cfg(unix)]
+pub(super) use managed::{issuer, reconcile};
+
 use base64::{
   Engine as _,
   engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
@@ -13,7 +18,11 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{Error, Machine, VERSION, store};
+use super::{
+  Error, MANAGED, Machine, State, VERSION, identity,
+  policy::{Member, Role, Trust, View},
+  store,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +31,17 @@ pub(super) struct Request {
   pub requester: Machine,
   pub target_id: Uuid,
   pub public_key: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  proof: Option<Box<Proof>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proof {
+  group: String,
+  revision: String,
+  controller: Member,
+  signature: String,
 }
 
 impl Request {
@@ -48,13 +68,20 @@ impl Request {
       requester,
       target_id,
       public_key: format!("ssh-ed25519 {blob}"),
+      proof: None,
     };
     request.validate(target_id)?;
     Ok(request)
   }
 
   pub fn validate(&self, target_id: Uuid) -> Result<String, Error> {
-    if self.protocol_version != VERSION {
+    if self.protocol_version
+      != if self.proof.is_some() {
+        MANAGED
+      } else {
+        VERSION
+      }
+    {
       return Err(Error::Protocol);
     }
     self.requester.validate()?;
@@ -63,9 +90,55 @@ impl Request {
     }
     fingerprint(&self.public_key)
   }
+
+  pub fn signed(mut self, trust: &Trust, group: &str) -> Result<Self, Error> {
+    let view = trust.group(group)?;
+    view.require(self.target_id, Role::Target)?;
+    let controller = view.require(trust.local(), Role::Control)?.clone();
+    let revision = view.id()?;
+    self.protocol_version = MANAGED;
+    self.requester = controller.device.machine.clone();
+    let signature = identity::sign(&trust.device.signing_key()?, "request", &(&self, &revision))?;
+    self.proof = Some(Box::new(Proof {
+      group: group.to_owned(),
+      revision,
+      controller,
+      signature,
+    }));
+    Ok(self)
+  }
+
+  pub fn group(&self) -> Option<&str> {
+    self.proof.as_ref().map(|p| p.group.as_str())
+  }
+
+  pub fn authorize<'a>(&self, trust: &'a Trust) -> Result<&'a View, Error> {
+    let proof = self.proof.as_ref().ok_or(Error::Permission)?;
+    let view = trust.group(&proof.group)?;
+    if proof.revision != view.id()? {
+      return Err(Error::Revision);
+    }
+    view.check_member(&proof.controller)?;
+    if !proof.controller.has(Role::Control) || self.requester.machine_id != proof.controller.id() {
+      return Err(Error::Permission);
+    }
+    view.require(self.target_id, Role::Target)?;
+    let mut unsigned = self.clone();
+    unsigned.proof = None;
+    identity::verify(
+      &proof.controller.device.key,
+      "request",
+      &(&unsigned, &proof.revision),
+      &proof.signature,
+    )?;
+    if self.requester != proof.controller.device.machine {
+      return Err(Error::Identity);
+    }
+    Ok(view)
+  }
 }
 
-fn fingerprint(key: &str) -> Result<String, Error> {
+pub(super) fn fingerprint(key: &str) -> Result<String, Error> {
   // RFC 8709, section 4. A string containing the algorithm, followed by
   // a string containing the 32-byte public key. Reject options and comments.
   const PREFIX: &[u8] = b"\0\0\0\x0bssh-ed25519\0\0\0\x20";
@@ -89,6 +162,8 @@ pub(super) enum Change {
   Grant {
     request: Request,
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires: Option<i64>,
   },
   Revoke {
     requester_id: Uuid,
@@ -102,9 +177,13 @@ impl Change {
       Self::Grant {
         request,
         fingerprint,
+        expires,
       } => {
         if &request.validate(local)? != fingerprint {
           return Err(Error::Fingerprint);
+        }
+        if request.group().is_some() != expires.is_some() {
+          return Err(Error::Protocol);
         }
       }
       Self::Revoke {
@@ -126,54 +205,76 @@ impl Change {
     Ok(())
   }
 
-  #[cfg(unix)]
-  pub fn apply(&self, local: Uuid) -> Result<bool, Error> {
-    let home = dirs::home_dir().ok_or(Error::Invalid("No SSH home directory."))?;
-    self.apply_at(local, &home)
-  }
-
-  #[cfg(windows)]
-  pub fn apply(&self, local: Uuid) -> Result<bool, Error> {
-    self.validate(local)?;
+  pub fn apply(&self, state: &State, approval: Option<(&View, Uuid)>) -> Result<bool, Error> {
+    self.validate(state.local.machine_id)?;
+    if state.trust.is_some() != approval.is_some() {
+      return Err(Error::Permission);
+    }
+    #[cfg(unix)]
+    {
+      let _lock = store::guard(Some(state))?;
+      if let Some((view, issuer)) = approval {
+        return managed::change(state.trust()?, view, issuer, self);
+      }
+      if matches!(
+        self,
+        Self::Grant {
+          expires: Some(_),
+          ..
+        }
+      ) {
+        return Err(Error::Permission);
+      }
+      edit_file(true, |bytes| self.edit(bytes))
+    }
+    #[cfg(windows)]
     Err(Error::Invalid(
       "Mesh enrollment requires a Unix SSH destination.",
     ))
   }
+}
 
-  #[cfg(unix)]
-  fn apply_at(&self, local: Uuid, home: &Path) -> Result<bool, Error> {
-    const LIMIT: u64 = 1024 * 1024;
-    self.validate(local)?;
-    store::directory(home, false)?;
-    let ssh = home.join(".ssh");
-    store::directory(&ssh, true)?;
-    let _lock = store::lock(&ssh.join(".ctl-mesh.lock"))?;
-    let path = ssh.join("authorized_keys");
-    let load = || match private_fs::options().read(true).open(&path) {
-      Ok(file) => {
-        store::check(&file, false)?;
-        store::read(file, LIMIT)
-      }
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-      Err(error) => Err(error.into()),
-    };
-    let previous = load()?;
-    let updated = self.edit(&previous)?;
-    if updated == previous {
-      return Ok(false);
-    }
-    if updated.len() as u64 > LIMIT {
-      return Err(Error::Invalid("The authorized_keys file is full."));
-    }
-    // An editor outside ctl might not take our lock.
-    if load()? != previous {
-      return Err(Error::Conflict);
-    }
-    store::replace(&path, &updated)?;
-    Ok(true)
+#[cfg(unix)]
+fn edit_file(
+  create: bool,
+  edit: impl FnOnce(&[u8]) -> Result<Vec<u8>, Error>,
+) -> Result<bool, Error> {
+  const LIMIT: u64 = 1024 * 1024;
+  let home = dirs::home_dir().ok_or(Error::Invalid("No SSH home directory."))?;
+  store::directory(&home, false)?;
+  let ssh = home.join(".ssh");
+  if !create && !ssh.try_exists()? {
+    return Ok(false);
   }
+  store::directory(&ssh, create)?;
+  let _lock = store::lock(&ssh.join(".ctl-mesh.lock"))?;
+  let path = ssh.join("authorized_keys");
+  let load = || match private_fs::options().read(true).open(&path) {
+    Ok(file) => {
+      store::check(&file, false)?;
+      store::read(file, LIMIT)
+    }
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) => Err(error.into()),
+  };
+  let previous = load()?;
+  let updated = edit(&previous)?;
+  if updated == previous {
+    return Ok(false);
+  }
+  if updated.len() as u64 > LIMIT {
+    return Err(Error::Invalid("The authorized_keys file is full."));
+  }
+  // An editor outside ctl might not take our lock.
+  if load()? != previous {
+    return Err(Error::Conflict);
+  }
+  store::replace(&path, &updated)?;
+  Ok(true)
+}
 
-  #[cfg(unix)]
+#[cfg(unix)]
+impl Change {
   fn edit(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
     match self {

@@ -104,6 +104,7 @@ pub(super) const INVOKE_HANDLER: fn(Invoke<Wry>) -> bool = tauri::generate_handl
   commands::release_attachment_lease,
   commands::acknowledge_attachment_event,
   commands::request_attachment_checkpoint,
+  commands::history_find::attachment_history_find,
   commands::set_attachment_delivery_mode,
   commands::detach_attachment,
   commands::close_attachment_window,

@@ -14,13 +14,16 @@ mod maintenance;
 mod prompt;
 mod render;
 mod settings;
+mod shortcuts;
 mod terminal;
+mod workspace;
 
 #[cfg(all(test, unix))]
 use ctmuxd::test_fixtures as test_daemon;
 
 pub use settings::{AfterCopy, MouseRelease, SelectionSettings, Settings};
 pub use transport::{ConnectFuture, Duplex, PaneConnectFuture, Stream, Transport};
+pub use workspace::{WorkspaceHost, run_workspace};
 
 /// How the terminal UI starts before opening any live pane attachments.
 pub enum StartupMode {

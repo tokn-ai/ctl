@@ -3,9 +3,11 @@
 Installs the `ctl` command for local and remote terminal sessions, managed tasks,
 SSH, file copies, port forwards, and VPN connections.
 
-Run `ctl mesh --help` for the opt-in experimental machine directory, ordered
-SSH routes and public-key approval. See the
-[mesh walkthrough](https://github.com/tokn-ai/ctl/blob/main/docs/mesh.md).
+Run `ctl mesh --help` for an experimental
+[machine directory](https://github.com/tokn-ai/ctl/blob/main/docs/mesh.md),
+ordered SSH routes and optional
+[signed groups](https://github.com/tokn-ai/ctl/blob/main/docs/mesh-groups.md)
+with expiring keys and OpenSSH certificates.
 
 ## Select a target
 
@@ -149,6 +151,12 @@ the caller, logged, audited, or saved. Terminal interaction, command input/outpu
 and exit status remain independent of the password channel.
 
 ## Sessions and panes
+
+Run `ctl workspace` or `ctl ctmux workspace` for the
+[multi-host terminal overview](../../apps/tui/README.md#workspace).
+Choose a saved host with **Tab** and **Enter** to connect using its preferred
+route. Use **/** to search, **+** to create a session and **Ctrl+B d** to
+return to the overview. `ctl -H build workspace` opens only the selected host.
 
 Use `ctl session` to manage a group of terminals and `ctl pane` to work
 with an individual terminal. Both use the same target as `ctl ctmux`.

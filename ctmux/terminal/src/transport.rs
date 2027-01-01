@@ -34,9 +34,13 @@ pub trait Transport: Sync {
   fn archive_key(&self) -> String;
   /// Human-readable selected host or endpoint, shown in session management.
   fn label(&self) -> &str;
-  /// Remote session creation leaves cwd unset so the remote shell uses its home.
+  /// Local IPC can use uncompressed history and inexpensive metadata refreshes.
   fn is_local(&self) -> bool {
     true
+  }
+  /// Does a new shell share the client's native filesystem paths?
+  fn inherits_cwd(&self) -> bool {
+    self.is_local()
   }
   /// Authentication and configuration failures suspend automatic retries.
   /// Transports without a classification retain the existing retry behavior.

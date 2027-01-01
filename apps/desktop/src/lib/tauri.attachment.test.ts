@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Channel } from "@tauri-apps/api/core";
 import type { AttachmentEvent, OpenAttachmentRequest, OpenAttachmentResponse } from "./types";
-import { closeAttachmentWindow, openAttachment, resizeAttachmentDivider, resizeAttachmentPane, requestAttachmentCheckpoint, setAttachmentDeliveryMode, watchTaskLogs } from "./tauri";
+import {
+  attachmentHistoryFind, closeAttachmentWindow, openAttachment, resizeAttachmentDivider, resizeAttachmentPane,
+  requestAttachmentCheckpoint, setAttachmentDeliveryMode, watchTaskLogs,
+} from "./tauri";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (load) => ({
@@ -41,6 +44,21 @@ afterEach(() => {
 });
 
 describe("attachment IPC cancellation", () => {
+  it("scopes Find to its requesting attachment and snapshot", async () => {
+    const key = { attachment_id: "current", find_id: 4 };
+    const action = { kind: "search" as const, snapshot_id: "saved", term: "prompt", case_sensitive: false, whole_word: true };
+    const result = { ranges: [-80, -74] };
+    await requestAttachmentCheckpoint({ ...key, history_rows: 10_000 });
+    ipc.invoke.mockResolvedValueOnce(result);
+    expect(await attachmentHistoryFind({ ...key, action })).toEqual(result);
+    await attachmentHistoryFind({ ...key, action: { kind: "release" } });
+    expect(ipc.invoke.mock.calls).toEqual([
+      ["request_attachment_checkpoint", { request: { ...key, history_rows: 10_000 } }],
+      ["attachment_history_find", { request: { ...key, action } }],
+      ["attachment_history_find", { request: { ...key, action: { kind: "release" } } }],
+    ]);
+  });
+
   it("closes only the window unless the workspace explicitly approves Quit", async () => {
     await closeAttachmentWindow();
     await closeAttachmentWindow(true);

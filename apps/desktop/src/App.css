@@ -555,6 +555,16 @@ button:disabled {
   min-height: 0;
 }
 
+.terminal-session {
+  position: relative;
+}
+
+.terminal-find-page {
+  position: absolute;
+  inset: 0;
+  background: #17191b;
+}
+
 .terminal-container .xterm,
 .terminal-container .xterm-viewport {
   height: 100%;

@@ -21,6 +21,7 @@ mod document;
 mod hidden;
 #[cfg(test)]
 mod hidden_tests;
+pub(crate) mod history_find;
 mod observation;
 mod projection;
 mod recovery;
@@ -67,6 +68,7 @@ pub struct AttachmentActor {
   resume: Option<Arc<AttachmentResume>>,
   display: watch::Sender<hidden::Display>,
   pending: Mutex<Option<PendingPresentation>>,
+  pub(crate) history_find: history_find::HistoryFind,
   pending_changed: Notify,
   detaching: AtomicBool,
   renderer_retired: watch::Sender<bool>,
@@ -426,6 +428,7 @@ impl AttachmentActor {
       resume: None,
       display: watch::channel(hidden::Display::Live).0,
       pending: Mutex::new(None),
+      history_find: history_find::HistoryFind::default(),
       pending_changed: Notify::new(),
       detaching: AtomicBool::new(false),
       renderer_retired: watch::channel(false).0,
@@ -900,6 +903,9 @@ async fn forward_event(
       history_manifest,
       history_gap,
     } => {
+      actor
+        .history_find
+        .replace(&checkpoint.terminal_size, history_manifest.as_ref());
       let acknowledgement = PresentationAcknowledgement::Checkpoint {
         sequence: checkpoint.sequence,
       };
@@ -913,11 +919,15 @@ async fn forward_event(
         history_gap,
       )
     }
-    AttachmentEvent::HistoryReady { snapshot_id, rows } => AttachmentEventDto::HistoryReady {
-      attachment_id: actor.attachment_id.clone(),
-      snapshot_id,
-      rows,
-    },
+    AttachmentEvent::HistoryReady { snapshot_id, rows } => {
+      let (rows, find_prefix) = actor.history_find.ready(&snapshot_id, rows);
+      AttachmentEventDto::HistoryReady {
+        attachment_id: actor.attachment_id.clone(),
+        snapshot_id,
+        rows,
+        find_prefix,
+      }
+    }
     AttachmentEvent::Advance {
       kind,
       sequence_start,
@@ -933,6 +943,7 @@ async fn forward_event(
       terminal_size,
       observed_sequence,
     } => {
+      actor.history_find.clear();
       let acknowledgement = PresentationAcknowledgement::Geometry { observed_sequence };
       let event_id = actor.set_pending(acknowledgement).await?;
       AttachmentEventDto::pty_geometry_changed(

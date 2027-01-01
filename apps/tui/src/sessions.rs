@@ -4,7 +4,7 @@ use crate::{
   prompt::{Event as PromptEvent, Prompt},
   transport::LocalTransport,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use ctmux_client::session::SessionId;
 use ctmux_proto::SessionInfo;
 use std::{
@@ -12,6 +12,13 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::time::Instant;
+
+#[path = "sessions/picker.rs"]
+mod picker;
+#[path = "sessions/view.rs"]
+mod view;
+use picker::Action;
+pub(super) use picker::Picker;
 
 /// Identity and display label captured before editing or confirming a mutation.
 /// Name changes or reordered lists must never redirect the requested action.
@@ -32,8 +39,28 @@ impl From<&SessionInfo> for Target {
 
 pub(super) struct NameEntry {
   target: Option<Target>,
-  selected: Option<String>,
-  pub input: Prompt,
+  picker: Box<Picker>,
+  pub(super) input: Prompt,
+}
+
+impl Overlay {
+  fn session_picker(&mut self) -> Option<&mut Picker> {
+    match self {
+      Self::Sessions(picker) => Some(picker),
+      Self::SessionName(entry) => Some(&mut entry.picker),
+      _ => None,
+    }
+  }
+
+  pub(super) fn invalidate_sessions(&mut self) {
+    if let Some(picker) = self.session_picker() {
+      picker.invalidate();
+    }
+  }
+
+  pub(super) fn session_draw_due(&mut self) -> bool {
+    self.session_picker().is_none_or(Picker::take_dirty)
+  }
 }
 
 impl App<'_> {
@@ -73,6 +100,8 @@ impl App<'_> {
     // SessionInfo has no revision. Drop an older pending list observation
     // before updating its name; view snapshots have their own ordered revision.
     self.maintenance.cancel_refresh();
+    // The original session can disappear while the user edits its name.
+    self.session_view_by_id(&target.id).await?;
     let client = self.session_client("rename session").await?;
     let local = LocalTransport(self.socket.clone());
     let session = deadline::request(self.transport.unwrap_or(&local), "rename session", async {
@@ -94,7 +123,7 @@ impl App<'_> {
       view.session_name.clone_from(&session.name);
       // Fetch the committed revision so a delayed older snapshot cannot undo
       // this name. A failed observation does not replay the successful rename.
-      match self.get_view(&target.id).await {
+      match self.session_view_by_id(&target.id).await {
         Ok(view) => {
           if let Err(error) = self.adopt_view(view).await {
             self.notice(format!(
@@ -122,6 +151,10 @@ impl App<'_> {
       .as_ref()
       .is_some_and(|view| view.session_id == target.id);
     let archived = self.archive_before_termination(target, active).await?;
+    if !archived {
+      // Without an archive there was no returned ID to check against the dialog.
+      self.session_view_by_id(&target.id).await?;
+    }
     let client = self.session_client("terminate session").await?;
     let local = LocalTransport(self.socket.clone());
     deadline::request(
@@ -196,236 +229,121 @@ impl App<'_> {
     Ok(true)
   }
 
-  fn begin_session_name(&mut self, target: Option<Target>, selected: Option<String>) {
+  pub(super) fn open_sessions(&mut self) {
+    self.clear_action_notice();
+    let picker = Picker::new(self.sessions.get(self.session_index()));
+    self.overlay = Overlay::Sessions(Box::new(picker));
+  }
+
+  fn clear_action_notice(&mut self) {
+    if self.notice_kind == NoticeKind::Action {
+      self.message_until = Instant::now();
+    }
+  }
+
+  fn take_picker(&mut self) -> Box<Picker> {
+    let Overlay::Sessions(picker) = std::mem::replace(&mut self.overlay, Overlay::None) else {
+      unreachable!("session manager is open")
+    };
+    picker
+  }
+
+  fn begin_session_name(&mut self, target: Option<Target>) {
     let mut input = Prompt::default();
     input.open_text(target.as_ref().map_or("", |target| target.name.as_str()));
     self.overlay = Overlay::SessionName(Box::new(NameEntry {
       target,
-      selected,
+      picker: self.take_picker(),
       input,
     }));
   }
 
   pub(super) async fn session_overlay_key(&mut self, key: KeyEvent) -> Result<Option<bool>> {
-    if matches!(self.overlay, Overlay::SessionName(_)) {
-      return self.session_name_key(key).await.map(Some);
+    if matches!(self.overlay, Overlay::Sessions(_) | Overlay::SessionName(_)) {
+      self.clear_action_notice();
     }
-    if let Overlay::KillSession {
-      target,
-      return_to_picker,
-    } = &self.overlay
-    {
+    if matches!(self.overlay, Overlay::SessionName(_)) {
+      self.session_name_key(key).await;
+      return Ok(Some(false));
+    }
+    if let Overlay::KillSession { target, picker } = &mut self.overlay {
       let target = target.clone();
-      let return_to_picker = *return_to_picker;
-      if return_to_picker {
-        self.overlay = Overlay::Sessions(Some(target.id.clone()));
-      } else {
-        self.overlay = Overlay::None;
-      }
+      let return_to_picker = picker.is_some();
+      self.overlay = picker.take().map_or(Overlay::None, Overlay::Sessions);
       if key.code == KeyCode::Char('y') && key.modifiers.is_empty() {
         self.terminate_session(&target, return_to_picker).await?;
       }
       return Ok(Some(false));
     }
-    let Overlay::Sessions(selected) = &self.overlay else {
+    let Overlay::Sessions(picker) = &mut self.overlay else {
       return Ok(None);
     };
-    let selected = selected.clone();
-    if !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
-      return Ok(Some(false));
-    }
-    match key.code {
-      KeyCode::Up | KeyCode::Down => {
-        let index = self.picker_index(selected.as_deref());
-        let index = if key.code == KeyCode::Up {
-          index.map_or_else(
-            || self.sessions.len().saturating_sub(1),
-            |index| index.saturating_sub(1),
-          )
-        } else {
-          index.map_or(0, |index| {
-            (index + 1).min(self.sessions.len().saturating_sub(1))
-          })
-        };
-        self.overlay = Overlay::Sessions(
-          self
-            .sessions
-            .get(index)
-            .map(|session| session.session_id.clone()),
-        );
-      }
-      KeyCode::Enter => {
-        if let Some(id) = selected.as_deref().filter(|id| {
-          self
-            .sessions
-            .iter()
-            .any(|session| session.session_id == *id)
-        }) {
-          // Resolve on the server before changing the current attachment.
-          // Unlike startup selection, a disappeared picker target stays here.
-          self.select(id).await?;
-          self.message_until = Instant::now();
-        } else {
-          self.notice("Selected session no longer exists; choose another session".into());
-        }
-      }
-      KeyCode::Char('n' | 'r' | 'x') if self.read_only => {
-        self.notice("This attachment is read only".into());
-      }
-      KeyCode::Char('n') => self.begin_session_name(None, selected),
-      KeyCode::Char('r' | 'x') => {
-        if let Some(target) = self
-          .sessions
-          .iter()
-          .find(|session| Some(&session.session_id) == selected.as_ref())
-          .map(Target::from)
-        {
-          if key.code == KeyCode::Char('r') {
-            self.begin_session_name(Some(target), selected);
-          } else {
-            self.overlay = Overlay::KillSession {
-              target,
-              return_to_picker: true,
-            };
-          }
-        } else {
-          self.notice("Selected session no longer exists; choose another session".into());
-        }
-      }
-      KeyCode::Esc => {
+    let action = picker.key(key, &self.sessions, self.size.1);
+    match action {
+      Action::Stay => {}
+      Action::Close => {
         if self.view.is_none() || self.ended.is_some() {
           return Ok(Some(true));
         }
         self.overlay = Overlay::None;
       }
-      _ => {}
+      Action::New | Action::Rename(_) | Action::Terminate(_) if self.read_only => {
+        self.notice("This attachment is read only".into());
+      }
+      Action::New => self.begin_session_name(None),
+      Action::Open(target) => {
+        let view = self.session_view_by_id(&target.id).await?;
+        self.select_view(&target.id, view).await?;
+        self.message_until = Instant::now();
+      }
+      Action::Rename(target) => self.begin_session_name(Some(target)),
+      Action::Terminate(target) => {
+        self.overlay = Overlay::KillSession {
+          target,
+          picker: Some(self.take_picker()),
+        };
+      }
     }
     Ok(Some(false))
   }
 
-  async fn session_name_key(&mut self, key: KeyEvent) -> Result<bool> {
+  async fn session_name_key(&mut self, key: KeyEvent) {
     let Overlay::SessionName(entry) = &mut self.overlay else {
       unreachable!()
     };
     let event = entry.input.key(key);
-    match event {
-      PromptEvent::Stay => {}
-      PromptEvent::Closed => self.overlay = Overlay::Sessions(entry.selected.clone()),
-      PromptEvent::Submit(name) => {
-        let target = entry.target.clone();
-        let selected = entry.selected.clone();
-        self.message_until = Instant::now();
-        let result = if target.is_some() && name.trim().is_empty() {
-          Err("Session name cannot be empty".into())
-        } else if let Some(target) = &target {
-          self.rename_session(target, name.clone()).await
-        } else {
-          self.create_named(Some(name.clone())).await
-        };
-        match result {
-          Ok(()) => {
-            if target.is_some() {
-              self.overlay = Overlay::Sessions(selected);
-            }
-          }
-          Err(error) => {
-            self.begin_session_name(target, selected);
-            if let Overlay::SessionName(entry) = &mut self.overlay {
-              entry.input.open_text(&name);
-            }
-            self.notice(error.to_string());
-          }
-        }
-      }
+    if event == PromptEvent::Stay {
+      return;
     }
-    Ok(false)
-  }
-
-  pub(super) fn session_overlay_lines(&self) -> Vec<String> {
-    let notice = (self.notice_kind == NoticeKind::Action && Instant::now() < self.message_until)
-      .then(|| self.message.clone());
-    let mut lines = match &self.overlay {
-      Overlay::Sessions(selected) => {
-        let host = self.transport.map_or("local", crate::Transport::label);
-        let mut lines = vec![
-          format!("Sessions — {host}"),
-          "↑/↓ choose, Enter opens, n new, r rename, x terminate, Esc returns".into(),
-        ];
-        if self.sessions.is_empty() {
-          lines.push(if self.read_only {
-            "No running sessions. Esc detaches.".into()
-          } else {
-            "No running sessions. n creates one; Esc detaches.".into()
-          });
-        } else if self.picker_index(selected.as_deref()).is_none() {
-          lines.push("Selected session unavailable — arrows choose another".into());
-        }
-        if self.read_only {
-          lines.push("Read only — session management is disabled".into());
-        }
-        if let Some(notice) = &notice {
-          lines.push(notice.clone());
-        }
-        let capacity = usize::from(self.size.1.saturating_sub(1))
-          .saturating_sub(lines.len())
-          .max(1);
-        let index = self.picker_index(selected.as_deref());
-        let start = index.unwrap_or(0).saturating_sub(capacity - 1);
-        lines.extend(
-          self
-            .sessions
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(capacity)
-            .map(|(i, session)| {
-              format!(
-                "{} {}{} ({}) running, created {} ago",
-                if Some(i) == index { ">" } else { " " },
-                session.name,
-                if self
-                  .view
-                  .as_ref()
-                  .is_some_and(|view| view.session_id == session.session_id)
-                {
-                  " [current]"
-                } else {
-                  ""
-                },
-                short_id(&session.session_id),
-                age(session.created_at_ms)
-              )
-            }),
-        );
-        lines
-      }
-      Overlay::SessionName(entry) => vec![entry.target.as_ref().map_or_else(
-        || "New session name (blank = automatic) — Enter creates, Esc returns".into(),
-        |target| {
-          format!(
-            "Rename {} ({}) — Enter saves, Esc returns",
-            target.name,
-            short_id(&target.id)
-          )
-        },
-      )],
-      Overlay::KillSession { target, .. } => vec![
-        format!(
-          "Terminate session {} ({})?",
-          target.name,
-          short_id(&target.id)
-        ),
-        "This stops ALL panes and disconnects every attached client.".into(),
-        "y confirms; any other key cancels".into(),
-      ],
-      _ => Vec::new(),
+    let Overlay::SessionName(mut entry) = std::mem::replace(&mut self.overlay, Overlay::None)
+    else {
+      unreachable!()
     };
-    if !matches!(self.overlay, Overlay::Sessions(_))
-      && let Some(notice) = notice
-    {
-      lines.push(notice);
+    let PromptEvent::Submit(name) = event else {
+      self.overlay = Overlay::Sessions(entry.picker);
+      return;
+    };
+
+    self.message_until = Instant::now();
+    let result = if entry.target.is_some() && name.trim().is_empty() {
+      Err("Session name cannot be empty".into())
+    } else if let Some(target) = &entry.target {
+      self.rename_session(target, name.clone()).await
+    } else {
+      self.create_named(Some(name.clone())).await
+    };
+    match result {
+      Ok(()) if entry.target.is_some() => {
+        entry.picker.renamed(&self.sessions);
+        self.overlay = Overlay::Sessions(entry.picker);
+      }
+      Ok(()) => {}
+      Err(error) => {
+        entry.input.open_text(&name);
+        self.overlay = Overlay::SessionName(entry);
+        self.notice(error.to_string());
+      }
     }
-    lines
   }
 }
 
@@ -457,3 +375,7 @@ fn age(created_at_ms: u64) -> String {
 #[cfg(all(test, unix))]
 #[path = "sessions_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sessions/picker_tests.rs"]
+mod picker_tests;

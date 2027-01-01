@@ -4,7 +4,7 @@
 
 The root Cargo workspace includes these tools.
 
-- `ctmux` provides persistent local terminal sessions.
+- `ctmux` provides persistent terminal sessions and a workspace for local and saved hosts.
 - `ctl` provides local and SSH-authorized access to terminal sessions and managed tasks.
 - [ctl mobile](apps/mobile/README.md) connects to ctmux over SSH with a Flutter interface and a native wgpu terminal.
 - `ctream` discovers, streams, and controls X11 and Wayland sessions independently of `ctld`.
@@ -384,14 +384,15 @@ identity when it switches from watching to controlling a source. On the host,
 `ctream-agent activity --details` shows who requested input, the refusal
 reason and owner for a conflict, or the driver outcome for an admitted action.
 
-For the tmux-style terminal UI (local sessions, including when run inside SSH):
+Build the terminal UI with the saved-host support provided by `ctl`.
 
 ```sh
-cargo build -p ctmux-cli -p ctmuxd
-cargo run -p ctmux-cli
+cargo build -p ctmux-cli -p ctl-cli -p ctmuxd
+cargo run -p ctmux-cli -- workspace
 ```
 
-Use Ctrl+B then `?` for help, `%` to split right, `z` to zoom/unzoom the
+Press **?** in the workspace to browse [shortcuts](apps/tui/README.md#shortcut-guide).
+In a terminal, use Ctrl+B then `?` for help, `%` to split right, `z` to zoom/unzoom the
 focused pane, and `d` to detach. Prefix + Ctrl arrows resizes by one cell;
 Alt arrows resizes by five. Shared zoom and resizing require the view resize
 lease. Zoom supports ctmux contracts `1.1.15` through `1.1.19`;
@@ -497,6 +498,12 @@ standalone helper with `build_ctld=true`. See
 requirements and release asset contract.
 
 ## Use
+
+Run `ctmux workspace` or `ctl workspace` to see local sessions and saved hosts
+in one [workspace](apps/tui/README.md#workspace). Press **Tab** to move between
+hosts, **Enter** to connect or open a session, **/** to search and **+** to
+create a session. **Ctrl+B d** returns to the overview. Press **?** there
+to search shortcuts or **q** to quit.
 
 Open a new persistent session in the TUI, or create one detached for scripts:
 
@@ -951,11 +958,11 @@ can be ended.
 
 ### Experimental SSH mesh
 
-`ctl mesh init NAME` opts the current CLI profile into a replicated directory
-of machine IDs and names. Each machine keeps its own SSH keys, routes and
-Tailscale identity. A paired router can review a new device's public key
-and install it on a Unix destination after explicit approval.
-See the [mesh walkthrough](docs/mesh.md) for pairing, fallback and revocation.
+`ctl mesh init NAME` enables an experimental [machine directory](docs/mesh.md)
+for this CLI profile. Each machine keeps its own SSH private keys, routes and
+Tailscale identity. Optionally [create a signed mesh](docs/mesh-groups.md)
+to separate controllers, targets, replicas, routers and SSH approvers by group.
+Unix targets can accept expiring SSH keys or short-lived OpenSSH certificates.
 
 ### Local diagnostics and audit
 

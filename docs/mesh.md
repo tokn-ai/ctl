@@ -11,6 +11,11 @@ It opens no listener and runs no background sync. Ordinary `ctl -H`,
 `ctl ssh`, the desktop, the keychain and VPN profiles keep their existing
 behavior.
 
+For controller-only and target-only devices, see [signed mesh groups](mesh-groups.md).
+That mode adds verified device identities, scoped sync, recovery and expiring
+SSH authorization. The rest of this page describes the original unsigned
+directory mode, which remains available until you create or join a signed mesh.
+
 ## Pair machines
 
 Suppose a laptop can log into a home server called `router`. The router

@@ -9,9 +9,11 @@ use crossterm::{
     Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
   },
 };
+use ctl_core::presence::display_label;
 use ctmux_proto::ViewInfo;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct Pixel {
@@ -28,6 +30,35 @@ impl From<&avt::Cell> for Pixel {
       pen: *cell.pen(),
     }
   }
+}
+
+/// Clip to terminal cells before painting. Never interpret remote strings
+/// (including host names and error messages) as terminal instructions.
+pub(crate) fn fit(text: &str, width: usize) -> String {
+  let clean = display_label(text);
+  if clean.width() <= width {
+    return clean;
+  }
+  let mut used = 0;
+  let mut output = String::new();
+  for ch in clean.chars() {
+    used += ch.width().unwrap_or(0);
+    if used >= width {
+      break;
+    }
+    output.push(ch);
+  }
+  if width > 0 {
+    output.push('…');
+  }
+  output
+}
+
+/// Pad a clipped label to its terminal cell width, including wide characters.
+pub(crate) fn column(text: &str, width: usize) -> String {
+  let mut text = fit(text, width);
+  text.push_str(&" ".repeat(width.saturating_sub(text.width())));
+  text
 }
 
 #[derive(PartialEq, Eq)]
@@ -76,14 +107,20 @@ impl Frame {
   }
 
   pub fn text(&mut self, x: u16, y: u16, text: &str, reverse: bool) {
+    self.styled_text(x, y, text, if reverse { "\x1b[7m" } else { "" });
+  }
+
+  /// Styles come only from the renderer. Remote text is always literal.
+  pub fn styled_text(&mut self, x: u16, y: u16, text: &str, style: &'static str) {
     if x >= self.columns || y >= self.rows {
       return;
     }
     // Parse printable text in a bounded row for consistent Unicode cell widths.
     let mut vt = avt::Vt::new(usize::from(self.columns - x), 1);
     let text: String = text.chars().filter(|ch| !ch.is_control()).collect();
-    if reverse {
-      vt.feed_str("\x1b[7m\x1b[2K");
+    if !style.is_empty() {
+      vt.feed_str(style);
+      vt.feed_str("\x1b[2K");
     }
     // Disable wrap so an overlong status cannot roll its beginning off the row.
     vt.feed_str("\x1b[?7l");
@@ -98,14 +135,24 @@ impl Frame {
   }
 
   pub fn command_prompt(&mut self, prompt: &crate::prompt::Prompt) {
+    self.labeled_prompt("", prompt);
+  }
+
+  pub fn labeled_prompt(&mut self, label: &str, prompt: &crate::prompt::Prompt) {
     if self.columns == 0 || self.rows == 0 {
       self.cursor = None;
       return;
     }
-    let (text, cursor_column) = prompt.display(self.columns);
+    let offset = u16::try_from(unicode_width::UnicodeWidthStr::width(label)).unwrap_or(u16::MAX);
+    let (label, offset) = if offset < self.columns.saturating_sub(1) {
+      (label, offset)
+    } else {
+      ("", 0)
+    };
+    let (text, cursor_column) = prompt.display(self.columns - offset);
     let row = self.rows - 1;
-    self.text(0, row, &text, true);
-    self.cursor = Some((cursor_column.min(self.columns - 1), row));
+    self.text(0, row, &format!("{label}{text}"), true);
+    self.cursor = Some(((offset + cursor_column).min(self.columns - 1), row));
   }
 
   /// Paint local number badges without replacing pane output or the footer.

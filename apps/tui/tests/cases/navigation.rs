@@ -361,6 +361,84 @@ async fn session_picker_preserves_selected_identity_when_an_earlier_row_disappea
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_picker_filters_locally_and_keeps_the_selected_identity_across_edits() -> Result<()>
+{
+  let mut daemon = TestDaemon::start().await?;
+  let alpha = daemon
+    .create_echo_session("filter-alpha", "alpha", canvas())
+    .await?;
+  let beta = daemon
+    .create_echo_session("filter-beta", "beta", canvas())
+    .await?;
+  let mut tui = Tui::start(&daemon, &alpha, COLUMNS, ROWS).await?;
+  input(&mut tui, "alpha", "before-search").await?;
+  prefix(&mut tui, b"w").await?;
+  tui.send(b"\x1b[200~rxy\n\x1b[201~/\x1b[200~BeTA\x1b[201~")?;
+  tui
+    .wait_screen("pasted filter selects the only result", |s| {
+      s.cursor_visible
+        && footer(s) == " / Search:BeTA"
+        && s.contains("> filter-beta")
+        && s.contains("1 of 2")
+        && !s.contains("filter-alpha")
+        && !s.contains("alpha:ready")
+    })
+    .await?;
+  tui.resize(42, 6)?;
+  tui
+    .wait_screen("compact list keeps the result and its ID", |s| {
+      s.contains("> filter-beta")
+        && s.contains(&beta[..8])
+        && !s.contains("created")
+        && footer(s) == " / Search:BeTA"
+    })
+    .await?;
+  tui.send(b"\tx")?;
+  tui
+    .wait_screen("terminate names the filtered session", |s| {
+      s.contains("filter-beta") && s.contains(&beta[..8]) && s.contains("ALL panes")
+    })
+    .await?;
+  tui.send(b"\x1b")?;
+  tui
+    .wait_screen("cancel restores the same results", |s| {
+      s.contains("/ BeTA")
+        && s.contains("> filter-beta")
+        && !s.contains("filter-alpha")
+        && !s.cursor_visible
+    })
+    .await?;
+  tui.resize(COLUMNS, ROWS)?;
+  tui.send(b"r")?;
+  tui
+    .wait_screen("rename is prefilled with the filtered result", |s| {
+      s.contains("Rename filter-beta") && footer(s) == ":filter-beta"
+    })
+    .await?;
+  tui.send(b"\x15filter-delta\r")?;
+  tui
+    .wait_screen(
+      "rename outside the filter keeps the same session highlighted",
+      |s| {
+        s.contains("filter-alpha [current]")
+          && s.contains("> filter-delta")
+          && s.contains(&beta[..8])
+          && !s.contains("/ BeTA")
+      },
+    )
+    .await?;
+  tui.send(format!("/{}\r", &beta[beta.len() - 12..]).as_bytes())?;
+  input(&mut tui, "beta", "found-by-id").await?;
+  prefix(&mut tui, b"l").await?;
+  input(&mut tui, "alpha", "after-search").await?;
+  assert!(!tui.screen().contains("alpha:rxy"));
+  detach(&mut tui).await?;
+  drop(tui);
+  daemon.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_manager_names_new_work_confirms_termination_and_resumes_existing_work()
 -> Result<()> {
   let mut daemon = TestDaemon::start().await?;
@@ -431,7 +509,7 @@ async fn session_manager_names_new_work_confirms_termination_and_resumes_existin
   tui.send(b"\x1b")?;
   tui
     .wait_screen("cancel returns to the same selected session", |screen| {
-      screen.contains("> manager-renamed [current]")
+      screen.contains("Sessions — local") && screen.contains("> manager-renamed [current]")
     })
     .await?;
   assert_eq!(ordered_sessions(&daemon).await?.len(), 3);

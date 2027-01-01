@@ -3,7 +3,10 @@ use ctl_client::ssh_reachability::{self, SshReachabilityReason, SshReachabilityS
 use ctl_client::tailscale;
 use uuid::Uuid;
 
-use super::{Binding, Error};
+use super::{
+  Binding, Error,
+  policy::{Role, Session},
+};
 
 pub(super) struct Route {
   pub target: ConnectionTargetDto,
@@ -40,12 +43,16 @@ impl Binding {
     Ok(binding)
   }
 
-  pub async fn select(&self) -> Result<Route, Error> {
+  pub async fn select(&self, session: Option<Session<'_>>) -> Result<Route, Error> {
     let catalog = hosts::load_catalog(&hosts::storage::path()?)?;
-    self.resolve(&catalog).await
+    self.resolve(&catalog, session).await
   }
 
-  async fn resolve(&self, catalog: &HostCatalogDocument) -> Result<Route, Error> {
+  async fn resolve(
+    &self,
+    catalog: &HostCatalogDocument,
+    session: Option<Session<'_>>,
+  ) -> Result<Route, Error> {
     let host = catalog
       .hosts
       .iter()
@@ -76,6 +83,15 @@ impl Binding {
     let mut skipped = Vec::new();
     for method in methods {
       let mut resolved = hosts::resolve(catalog, &self.host_id, Some(&method.method_id))?;
+      if let Some(session) = session
+        && !session.permits_hops(&resolved.target)
+      {
+        skipped.push(format!(
+          "{} (requires a paired gateway with the route role)",
+          crate::table::text(&method.name)
+        ));
+        continue;
+      }
       if resolved.requires_tailscale() {
         let devices = if let Some(devices) = &devices {
           devices
@@ -133,5 +149,37 @@ impl Route {
       .agent_identity()
       .map(|info| Uuid::parse_str(&info.remote_id).map_err(|_| Error::Identity))
       .transpose()
+  }
+}
+
+impl Session<'_> {
+  // Saved host hops, including nested hops, keep the stable host/method IDs
+  // assigned by the catalog resolver. Local VPN transport is independent.
+  fn permits_hops(&self, target: &ConnectionTargetDto) -> bool {
+    let ConnectionTargetDto::Ssh { gateways, .. } = target else {
+      return false;
+    };
+    gateways.iter().all(|hop| {
+      hop.kind == ctl_ipc::GatewayKind::Vpn
+        || self.peers.iter().any(|peer| {
+          let Some(binding) = &peer.binding else {
+            return false;
+          };
+          self
+            .view
+            .require(peer.machine.machine_id, Role::Route)
+            .is_ok()
+            && binding
+              .method_ids
+              .iter()
+              .any(|method| hop.gateway_id == format!("host:{}:{method}", binding.host_id))
+            && binding.remote_id.as_ref().is_none_or(|pin| {
+              hop
+                .remote_info
+                .as_ref()
+                .is_some_and(|info| *pin == info.remote_id)
+            })
+        })
+    })
   }
 }

@@ -100,6 +100,7 @@ const api = vi.hoisted(() => ({
   acknowledgeAttachmentEvent: vi.fn(),
   detachAttachment: vi.fn(),
   requestAttachmentCheckpoint: vi.fn(),
+  attachmentHistoryFind: vi.fn(),
   setAttachmentDeliveryMode: vi.fn(),
   acquireAttachmentLease: vi.fn(),
   respondAttachmentInput: vi.fn(),
@@ -452,6 +453,36 @@ describe("on-demand scrollback", () => {
     expect(buffer.baseY).toBe(257);
     expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
     expect(renderer.historyDepth()).toBe(256);
+  });
+
+  it("passes the verified suffix to xterm and searches the saved prefix on the same attachment", async () => {
+    const open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await open(...args);
+      return { ...response, attached: { ...response.attached, history_windows: true } };
+    });
+    api.attachmentHistoryFind.mockResolvedValue({ ranges: [] });
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    const initial = page(attachment_id, 64);
+    await emit(initial.event);
+    await emit(initial.ready);
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    renderer.find({ term: "Absent" });
+    const { find_id } = api.requestAttachmentCheckpoint.mock.calls[0][0];
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledExactlyOnceWith({ attachment_id, history_rows: 10_000, find_id: expect.any(Number) });
+    const { event, ready } = page(attachment_id, 600);
+    event.history_manifest!.deferred_rows = "0";
+    await emit(event);
+    await emit({ ...ready, rows: ready.rows.slice(-256), find_prefix: { id: find_id, rows: 344 } });
+    await waitFor(() => expect(api.attachmentHistoryFind).toHaveBeenCalledWith({
+      attachment_id, find_id, action: { kind: "search", snapshot_id: "600", term: "absent", case_sensitive: false, whole_word: false },
+    }));
+    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(256);
+    renderer.clearFind();
+    expect(api.attachmentHistoryFind).toHaveBeenLastCalledWith({ attachment_id, find_id, action: { kind: "release" } });
   });
 
   it("recovers a short buffer via a full checkpoint on a cursor-only reconnect to an older daemon", async () => {

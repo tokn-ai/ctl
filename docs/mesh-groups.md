@@ -1,0 +1,250 @@
+# Signed mesh groups
+
+Use signed groups when some machines should accept connections while others
+initiate them. An owner signs changes to each group. Other devices can verify
+and deliver those changes without the owner online. This CLI experiment opens
+no listener and syncs only on request.
+
+**Security boundary.** Group policy governs the signed `ctl mesh` commands.
+OpenSSH still authenticates the account. Anyone with an unrestricted shell on
+that account can typically edit its files, use its credentials or change
+`authorized_keys`. Use separate accounts for different trust levels. Keep a
+way to reach the target independently while testing. A router account with
+administrative SSH credentials is privileged even if it only has the `route`
+role in ctl.
+
+## Choose roles
+
+A machine can belong to multiple groups. Select all needed roles in one
+`--role` list. A group owner can change membership and export the directory
+without having login or SSH approval rights.
+
+| Role | Allowed actions and visible records |
+| --- | --- |
+| `control` | Initiate shells and request access to targets. See targets, gateways, approvers and replicas. |
+| `target` | Accept authorized mesh shells. See approvers and verify a connecting controller when it presents its membership. |
+| `replicate` | Hold the full group directory and deliver signed views to other members. |
+| `route` | Serve as a paired SSH gateway for saved host routes. This role grants no shell, signing or approval rights on its own. |
+| `approve` | Review controller requests, install or revoke public keys on paired targets, and issue SSH certificates. See controllers and targets. |
+
+Each device also sees itself and the owner. A controller can also be a
+target with `--role control,target`. Roles combine within one group only.
+Use `--group NAME` on pair, sync, ssh, route, request and revoke when multiple
+groups exist. Tags such as `--tag linux,vultr` describe machines and confer
+no permissions. A group name or tag starts with an ASCII letter or digit and
+can include dots, hyphens and underscores, up to 32 characters.
+
+## Create and enroll
+
+Use one ctl profile per account on each machine. The examples assume a
+MacBook owning a group, a laptop controlling it and a Unix server accepting
+connections. All participants need `ctl_mesh` 1.0.2. Confirm with
+`ctl --component-info`.
+
+**Existing profiles.** `mesh init` by itself keeps the original
+[unsigned mode](mesh.md). Creating or joining replaces its peer directory,
+local pairings and pending requests. Saved hosts, SSH config and existing
+authorized keys remain. Revoke any old permanent grants before switching.
+A signed profile refuses unsigned operations, including older clients. Use a
+fresh profile for an independent trial.
+
+On the owner, choose a new file on private storage for the recovery key.
+
+```sh
+ctl mesh init macbook
+ctl mesh create --recovery-key /private/offline/mesh-recovery.key
+ctl mesh grant work self --role control,approve
+ctl mesh groups
+```
+
+Record the mesh fingerprint as `MESH_PIN`. Move the **private recovery key**
+offline and keep it separate from the owner. Anyone holding it can replace
+the owner. ctl never includes it in an invitation or sync.
+
+On the laptop, save the printed machine ID as `LAPTOP_ID` and note the
+fingerprint written to the terminal as `LAPTOP_PIN`.
+
+```sh
+ctl mesh init laptop
+ctl mesh identity > laptop.json
+```
+
+On the server, repeat with `ctl mesh init prod` and
+`ctl mesh identity > prod.json`. Record `PROD_ID` and `PROD_PIN`. Send both
+public cards to the owner. Compare the fingerprints directly on the devices
+or over an independently trusted channel.
+
+On the owner, sign the memberships and export separate invitations.
+
+```sh
+ctl mesh grant work laptop.json --fingerprint "$LAPTOP_PIN" --role control
+ctl mesh grant work prod.json --fingerprint "$PROD_PIN" --role target --tag linux,vultr
+ctl mesh export --group work --for "$LAPTOP_ID" > laptop-view.json
+ctl mesh export --group work --for "$PROD_ID" > prod-view.json
+```
+
+Deliver each file to its intended recipient. On the laptop run the following,
+using the mesh fingerprint verified directly with the owner.
+
+```sh
+ctl mesh import laptop-view.json --trust "$MESH_PIN"
+ctl mesh groups --json
+ctl mesh list
+```
+
+On the server import `prod-view.json` with the same `--trust` pin. Each
+profile pins one mesh. To add a second group, grant the existing device card
+roles there and import that group's view. Subsequent imports check the saved
+root automatically. The owner can replace roles and tags by repeating `grant`
+with the full desired set. After a rename, send a new card and verify the new
+fingerprint to update the device name in the group. A change to a member's
+name, tags or roles invalidates existing key grants involving that member
+when targets receive the update. An identical grant leaves the revision intact.
+
+## Pair and connect
+
+The [SSH prerequisites and route setup](mesh.md#pair-machines) still apply.
+Use verified OpenSSH host keys and a noninteractive login for the initial
+exchange. After creating a local saved host named `prod-access`, a controller
+with existing SSH access can run the following.
+
+```sh
+ctl mesh pair prod-access --expect "$PROD_ID" --group work
+ctl mesh route prod --group work
+ctl mesh ssh prod --group work
+```
+
+Pairing verifies a device and stores the selected local methods. It does not
+fetch a directory. For a saved host hop, first pair the gateway with its
+chosen method. Each SSH hop in a ctl-managed route must be a paired host
+with the `route` role in the selected group. Local VPN steps stay independent.
+OpenSSH configuration outside the saved route, including its own proxy
+commands, remains under local control. Hostnames, IPs, VPN credentials,
+Tailscale identities, SSH login keys and account bindings stay local.
+
+If the laptop cannot log in yet, choose one enrollment method below.
+
+### Expiring public key
+
+On the laptop use a dedicated local Ed25519 SSH key and transfer the request
+file to the approver. The private login key stays on the laptop.
+
+```sh
+ctl mesh request prod --group work --public-key ~/.ssh/id_ed25519.pub > request.json
+```
+
+The approver pairs its own saved host for `prod` using its existing SSH
+access. Review the request and verify `KEY_PIN` directly with the laptop.
+
+```sh
+ctl mesh approve prod request.json
+ctl mesh approve prod request.json --fingerprint "$KEY_PIN" --hours 8
+```
+
+Alternatively send the request directly with `--via APPROVER` instead of
+redirecting it. The approver must be paired and have the `approve` role.
+Review with `ctl mesh requests` and use `--from "$LAPTOP_ID"` in place of
+`request.json`. A pending request is valid only for its signed group revision.
+
+The Unix target must use `~/.ssh/authorized_keys` and support the OpenSSH
+[UTC expiry option](https://man.openbsd.org/sshd.8#expiry-time).
+The default lifetime is 24 hours, with a range of 1 to 168 hours. Repeating
+approval renews the same key. A different or independently restricted entry
+requires manual review. Windows devices can control, replicate, approve and
+issue certificates. Automatic edits of Windows SSH authorization files are
+unsupported.
+
+### Short-lived OpenSSH certificate
+
+The target explicitly delegates certificate issuance for its account to a
+group approver. On the Unix target use the approver's machine ID.
+
+```sh
+ctl mesh trust-issuer work "$APPROVER_ID" --hours 24
+```
+
+On the approver, verify the same signed request and issue a certificate.
+
+```sh
+ctl mesh approve prod request.json --fingerprint "$KEY_PIN" --certificate --hours 4 > id_ed25519-cert.pub
+```
+
+Return only the certificate to the laptop and place it beside the matching
+`id_ed25519` private key, or select it in OpenSSH config. The certificate
+permits a terminal and has one principal scoped to the target profile and
+signed group revision. Issuer trust expires independently. **Every group
+revision invalidates that group's issuer entry on receipt.** Review and
+trust the issuer again if appropriate, then use a fresh request and certificate.
+To withdraw trust early, run `ctl mesh untrust-issuer work "$APPROVER_ID"` on
+the target. A separate permanent key can still authenticate independently.
+
+## Distribute changes and revoke access
+
+The owner or a replica can export a new view for each affected device.
+Use `ctl mesh import FILE` on the receiving profile. A paired member can also
+pull from the owner or a replica with `ctl mesh sync macbook --group work`.
+To push directly to a paired target from the owner or a replica, run
+`ctl mesh sync prod --group work --push`.
+
+For example, on the owner, remove a lost laptop and update the target.
+
+```sh
+ctl mesh remove work "$LAPTOP_ID"
+ctl mesh sync prod --group work --push
+ctl mesh groups
+```
+
+Send the revision to **every** target, approver and replica. For a removed
+member, export by ID to deliver its empty view if reachable. Removal applies
+to one group. Check other groups separately. A target that skips the removal
+and later receives a re-admission still withdraws the previous grants.
+
+`confirmed` means this profile received a signed acknowledgement of its push
+for that revision. `unconfirmed` includes offline imports and updates sent by
+another replica. The display tracks delivery, not live SSH sessions. Receiving
+a revision removes matching managed keys whose controller, target or approver
+membership changed. If a tagged entry was edited, inspect it locally and
+retry the update. Removing the mesh marker makes a key unmanaged. Check
+such entries manually. To withdraw one key without removing a member, an approver
+can run `ctl mesh revoke prod "$LAPTOP_ID" --group work --fingerprint "$KEY_PIN"`.
+
+**Offline limits.** A disconnected machine uses its last accepted policy.
+A target can continue accepting issued credentials until it processes an
+update or their local expiry passes. An out-of-date approver and target can
+still renew access under their old policy. Keep clocks accurate. Neither
+revocation nor expiry closes an existing SSH connection or its multiplexed
+channels. Terminate those separately if necessary. `forget` drops the local
+route and related pending requests. `disable` stops mesh commands and clears
+pending requests and shell tickets. Neither removes installed keys.
+
+## Recover ownership
+
+Keep a record of the highest owner generation. On the replacement profile,
+use the private recovery key to choose a strictly higher generation.
+
+```sh
+ctl mesh recover --recovery-key /private/offline/mesh-recovery.key --epoch 2
+```
+
+Recovery starts with empty memberships. A newly initialized profile can also
+recover. Re-enroll trusted devices and distribute the new signed views.
+The first accepted update at the higher generation clears all older groups
+on that recipient. Old owner signatures then stop working there. A device
+that has not received the update still trusts the previous owner. Without
+the recovery key, a lost owner requires starting a new mesh and re-establishing
+trust on each machine.
+
+## Storage and limits
+
+Device and issuer signing seeds use the OS credential store, with private
+files on headless Linux. Keep the local mesh data directory private and
+never clone it between devices. Local rollback of the entire profile also
+rolls back its saved revision checks.
+
+Signed updates carry the public authority, group name and revision, an index
+of hashed membership records and the permitted public records. The index
+reveals group size and changes even to target-only members. Use a trusted
+channel for confidential directory contents. The experiment allows 32 groups,
+64 members per group, eight tags per member and 256 visible peers per profile,
+subject to the 64 KiB exchange and 1 MiB local state limits. There is no
+background sync, automatic credential renewal or shared policy editor.

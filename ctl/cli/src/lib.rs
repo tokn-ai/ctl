@@ -117,7 +117,7 @@ enum Command {
     #[command(subcommand)]
     command: host::Command,
   },
-  /// Experiment with machine directories, local SSH routes and public-key enrollment.
+  /// Experiment with machine directories, signed groups, local SSH routes and key approval.
   Mesh {
     #[command(subcommand)]
     command: mesh::Command,
@@ -129,6 +129,12 @@ enum Command {
     json: bool,
     #[command(subcommand)]
     command: Option<passwords::Command>,
+  },
+  /// Browse ctmux sessions across local and saved hosts, or a selected target.
+  Workspace {
+    /// TUI command prefix, such as Ctrl+b or Alt+a.
+    #[arg(long, default_value = "Ctrl+b", value_parser = ctmux_cli::validate_prefix)]
+    prefix: String,
   },
   /// Open a persistent ctmux shell (or an ordinary shell with --plain).
   Shell {
@@ -691,6 +697,22 @@ mod tests {
       arguments.command,
       Command::Ctmux { command: CtmuxCommand::Rename { target, name } }
         if target == "development" && name == "review"
+    ));
+  }
+
+  #[test]
+  fn workspace_accepts_a_scoped_host_and_validates_the_focus_prefix() {
+    let parsed =
+      Arguments::try_parse_from(["ctl", "workspace", "-H", "build", "--prefix", "Alt+a"]).unwrap();
+    assert_eq!(parsed.host.as_deref(), Some("build"));
+    assert!(matches!(parsed.command, Command::Workspace {prefix} if prefix == "Alt+a"));
+    assert!(Arguments::try_parse_from(["ctl", "workspace", "--prefix", "none"]).is_err());
+    let parsed = Arguments::try_parse_from(["ctl", "ctmux", "workspace"]).unwrap();
+    assert!(matches!(
+      parsed.command,
+      Command::Ctmux {
+        command: CtmuxCommand::Workspace
+      }
     ));
   }
 

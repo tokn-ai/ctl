@@ -10,6 +10,9 @@ use uuid::Uuid;
 #[path = "mesh/ssh.rs"]
 mod ssh;
 
+#[path = "mesh/policy.rs"]
+mod policy;
+
 struct Profile(PathBuf);
 
 impl Profile {

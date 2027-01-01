@@ -16,6 +16,8 @@ import type {
   AttachmentPaneResizeRequest,
   AttachmentResizeRequest,
   AttachmentViewZoomRequest,
+  HistoryFindAction,
+  HistoryFindResponse,
   CreateSessionRequest,
   ConnectionTarget,
   DownloadDestination,
@@ -795,9 +797,15 @@ export async function detachAttachment(
 }
 
 export async function requestAttachmentCheckpoint(
-  request: AttachmentIdRequest & { history_rows?: number },
+  request: AttachmentIdRequest & { history_rows?: number; find_id?: number },
 ): Promise<void> {
   await invoke("request_attachment_checkpoint", { request });
+}
+
+export function attachmentHistoryFind(
+  request: AttachmentIdRequest & { find_id: number; action: HistoryFindAction },
+): Promise<HistoryFindResponse> {
+  return invoke("attachment_history_find", { request });
 }
 
 export async function setAttachmentDeliveryMode(request: AttachmentDeliveryRequest): Promise<void> {

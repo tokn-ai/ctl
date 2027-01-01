@@ -36,11 +36,18 @@ export class LatestOutput {
   private has_text = false;
   private restoring = 0;
   private reviewing_write = false;
+  private page_top?: number;
 
   constructor(private readonly onChange: () => void) {}
 
   getStatus(): LatestOutputStatus { return this.status; }
   getReviewDistance(): number { return this.review_distance; }
+
+  /** Saved pages use negative rows relative to the first live buffer row. */
+  reviewPage(top?: number): void {
+    this.page_top = top;
+    this.updatePosition();
+  }
 
   attach(terminal: Terminal): void {
     if (terminal === this.terminal) return;
@@ -79,7 +86,7 @@ export class LatestOutput {
   beforeLiveWrite(terminal: Terminal, visible: () => boolean): WriteSnapshot | undefined {
     if (terminal !== this.terminal || this.restoring || this.status.new_output) return;
     const buffer = terminal.buffer.active;
-    if (buffer.type !== "normal" || buffer.viewportY >= buffer.baseY || !visible()) return;
+    if (buffer.type !== "normal" || (this.page_top === undefined && buffer.viewportY >= buffer.baseY) || !visible()) return;
     const base = buffer.baseY;
     this.reviewing_write = true;
     return {
@@ -103,7 +110,7 @@ export class LatestOutput {
         return;
       }
       if (!this.has_text) this.has_text = hasText(buffer, buffer.baseY, buffer.length);
-      if (!snapshot || !visible || snapshot.buffer !== buffer || buffer.viewportY >= buffer.baseY) {
+      if (!snapshot || !visible || snapshot.buffer !== buffer || (this.page_top === undefined && buffer.viewportY >= buffer.baseY)) {
         this.updatePosition();
         return;
       }
@@ -113,7 +120,7 @@ export class LatestOutput {
         const value = lineText(buffer, row);
         if (value !== snapshot.rows[row - base] && value.trim()) {
           this.has_text = true;
-          this.publish(UNREAD_OUTPUT);
+          this.publish(UNREAD_OUTPUT, this.page_top === undefined ? 0 : buffer.baseY - this.page_top);
           return;
         }
       }
@@ -133,6 +140,10 @@ export class LatestOutput {
     if (this.restoring) return;
     const terminal = this.terminal;
     const buffer = terminal?.buffer.active;
+    if (buffer?.type === "normal" && this.page_top !== undefined) {
+      this.publish(this.status.new_output ? UNREAD_OUTPUT : REVIEWING_OUTPUT, buffer.baseY - this.page_top);
+      return;
+    }
     if (!terminal || !buffer || buffer.type !== "normal" || buffer.viewportY >= buffer.baseY) {
       this.publish(AT_LATEST_OUTPUT);
       return;

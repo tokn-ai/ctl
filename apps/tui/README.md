@@ -9,7 +9,8 @@ or tab groups.
 The main entry point is `ctmux`; it embeds this TUI as a library.
 
 ```sh
-cargo build -p ctmux-cli -p ctmuxd
+cargo build -p ctmux-cli -p ctl-cli -p ctmuxd
+cargo run -p ctmux-cli -- workspace            # browse local and saved hosts
 cargo run -p ctmux-cli                         # create a session and open the TUI
 cargo run -p ctmux-cli -- --resume             # pick existing work; create if empty
 cargo run -p ctmux-cli -- new -s work
@@ -66,6 +67,72 @@ mutations are not automatically replayed after an uncertain response.
 Migration: standalone `ctmux new` now attaches by default. Scripts that used it
 to create background sessions must add `-d`.
 
+## Workspace
+
+`ctmux workspace` (also `ctmux --workspace`) opens an overview without
+creating a shell. With `ctl` installed beside `ctmux`, it starts
+`ctl workspace` to use your saved hosts and their preferred connection methods.
+You can also run `ctl ctmux workspace`. A standalone `ctmux` installation or
+an explicit `ctmux -S PATH workspace` browses just the local endpoint.
+`ctl -H build workspace` limits the overview to the selected host.
+
+The local endpoint opens first. Saved hosts and the Windows WSL endpoint
+wait for you to connect. A connection error stays on that host's row.
+Select it and press **Enter** to retry. Selecting another host keeps the
+previous host's session list live.
+
+| In the overview | Action |
+| --- | --- |
+| ↑ / ↓, Page Up / Page Down, Home / End | Move through hosts and sessions |
+| Tab / Shift+Tab | Jump between host headings |
+| ! | Jump to the next session with an approval request, question or error, including in a folded host |
+| Enter | Connect, fold or expand a host, or open the selected session |
+| / | Filter by host, session, displayed directory or activity. Use arrows and Enter to open a match |
+| + | Name a new shell on the selected host. Leave the name blank for an automatic name |
+| Esc | Cancel search or naming, or leave the overview |
+| r | Refresh details on the selected host |
+| ? | Open the [shortcut guide](#shortcut-guide) |
+| q | Quit the overview and leave sessions running |
+
+The overview groups panes into sessions. **◆** marks a program waiting for
+you, **!** an error, **●** work in progress, **✓** a reported completion and
+**○** an idle or editing prompt. **·** means activity is unknown. Reports
+come from [OSC 7501](../../docs/program-status.md). The overview also shows
+the foreground process name or prompt phase when available. It never asks
+for editable or running command text.
+
+Each open host uses one read-only event stream for session changes and
+program reports. Browsing takes no input or resize leases and adds no
+viewers. Opening a session with an alert focuses the reporting pane when
+visible. Otherwise ctmux remembers the pane you left during this visit.
+A compatible daemon without event subscriptions uses an explicit
+snapshot instead. Directory and process lookups are limited to visible
+sessions. Remote results are cached until you refresh the host or detach
+from the individual session.
+
+In focus, the terminal occupies all but one status line. Type normally.
+**Ctrl+B d** detaches and returns to the workspace. The same prefix works
+for the existing pane and session commands below. Use `--prefix Ctrl+a`
+with `ctmux workspace` or `ctl workspace` to choose another prefix.
+
+## Shortcut guide
+
+Press **?** in the workspace or **Ctrl+B** then **?** in a terminal.
+The guide starts on the current view, including copy mode. It shows your
+configured prefix. The command `list-keys` opens the same guide.
+
+- Use **Tab** and **Shift+Tab**, **←** and **→**, or click a tab to switch
+  between Workspace, Terminal, Copy mode and Commands. Workspace appears
+  when you launched from the overview.
+- Press **/** to search across tabs. Try `split`, `resize` or `undo-close`.
+  A single key is case sensitive, so `r` and `R` show different bindings.
+  **Enter** keeps the results on screen. **Esc** clears the search and
+  restores your previous scroll position.
+- Scroll with **↑** and **↓**, **Page Up** and **Page Down**, or the mouse
+  wheel. **Home** and **End** jump to the ends of the list outside text entry.
+- Press **Esc**, **q** or **?** to close the guide. Input stays in the guide
+  while it is open. Running sessions continue in the background.
+
 ## Keys
 
 The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
@@ -87,7 +154,7 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `c` | Create and select a session |
 | `n` / `p` | Next / previous session |
 | `l` / `L` | Return to the last session, restoring its remembered pane |
-| `s` / `w` | Session manager; arrows select, Enter opens, `n` creates, `r` renames, `x` confirms whole-session termination |
+| `s` / `w` | Open the [session manager](#session-manager) |
 | `r` | Redraw the terminal |
 | `A` | Browse retained session archives |
 | `[` | Browse history and select text in copy mode |
@@ -96,13 +163,13 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `I` | Take or release input, decline an incoming request, cancel your request or reclaim input you lent |
 | `R` | Take or release the view's resize lease |
 | `x` | Terminate the active pane; `y` confirms |
-| `d` | Detach and exit; sessions keep running |
-| `?` | Help |
+| `d` | Detach to the workspace or exit a direct launch. Sessions keep running |
+| `?` | Open the [shortcut guide](#shortcut-guide) |
 | `:` | Open the command prompt |
 | Esc | Cancel prefix |
 
-Sessions take the place of tmux windows for `c`, `n`, `p`, `l`, and `w`; ctmux
-has no extra window layer. Uppercase `I` and `R` are ctmux-specific lease controls.
+Use `c`, `n`, `p`, and `l` to create or switch sessions directly. Uppercase
+`I` controls input and `R` controls who can resize the view.
 
 Pane numbers start at **1**, matching the status row. While numbers are shown,
 digits select a pane and any other key or paste dismisses the overlay locally.
@@ -112,22 +179,6 @@ displayed mapping, while changed membership, order, or zoom visibility cancels i
 Returning to a pane preserves its frozen copy selection. Returning to a session
 reattaches normally and restores its remembered pane when it still exists.
 Missing previous targets report an error without closing the current session.
-The session manager shows names, short IDs, status, and the current session.
-It keeps the highlighted session by ID during background refresh; if it
-disappears, choose another session with the arrows before opening it. Editing
-or confirmation pins that ID, so a changed list cannot redirect the mutation.
-Rename requires ctmux 1.1.20 and preserves running processes and every session,
-view, and terminal ID. Termination confirms the chosen name and ID and ends
-every pane in that session for every viewer. Read-only clients can navigate
-but cannot create, rename, or terminate. Esc returns to the current shell;
-in the unattached `--resume` manager it exits. Terminating the active session
-returns to the manager without creating replacement work.
-
-When creating a session, leave the name empty and press Enter to let ctmuxd
-assign a unique name such as `session-1`. Blank or whitespace-only creation
-names, including `new-session -s ''`, use the same automatic naming. Rename
-still requires a nonempty valid name.
-
 Press the prefix twice to send it to the active pane. Other keys, including
 Ctrl+C, are forwarded to the active PTY. The TUI supports conventional xterm
 keys, modified arrows, function keys, Unicode input, and bracketed paste.
@@ -139,6 +190,44 @@ Commands such as detach and split always require a fresh prefix. Ctrl, Alt,
 and Shift remain part of the binding: Ctrl/Alt arrows resize, while Shift arrows
 have no prefix binding. Outside a prefix or repeat window, modified arrows go
 to the active PTY.
+
+## Session manager
+
+Press **Ctrl+B s** or **Ctrl+B w**, run `list-sessions` in the command prompt,
+or launch with `--resume`. The manager lists running sessions on this host.
+The **>** marker follows your selection. **[current]** marks the attached
+session, shortened to **\*** on narrow screens. Wider screens also show
+the short ID, terminal size, and time since creation.
+
+| In the manager | Action |
+| --- | --- |
+| ↑ / ↓, click, mouse wheel | Select a session |
+| Page Up / Page Down | Move one page |
+| Home / End | Jump to the first or last session outside text entry |
+| `/` | Search by name or any part of the full session ID |
+| Enter | Open the selected session, including while searching |
+| Tab during search | Keep the results and enable session actions |
+| `n` or `+` | Create a session. Leave the name blank for an automatic name |
+| `r` | Edit the selected session’s name |
+| `x` then `y` | Terminate all panes in the selected session for everyone |
+| Esc | Cancel a dialog, clear search, or leave the manager |
+| `q` outside text entry | Return to the attached session or exit an unattached manager |
+
+Search is local and case-insensitive. Separate words with spaces to match
+all of them. For example, type `/build`, press **Tab**, then press **r** to
+rename the highlighted result. Press **/** again to edit the filter. Clearing
+the search restores your previous selection and scroll position.
+
+The manager tracks sessions by ID through list refreshes. If the selected
+session disappears, choose another row before opening, renaming, or
+terminating it. Editing and confirmation stay tied to the original ID.
+Read-only clients can search and open sessions. Terminating the attached
+session returns to the manager without creating a replacement.
+
+Rename requires ctmux 1.1.20 and preserves running processes and every
+session, view, and terminal ID. Names must be nonempty when renaming.
+When creating a session, blank or whitespace-only names, including
+`new-session -s ''`, let ctmuxd assign a unique name such as `session-1`.
 
 ## Command prompt
 
@@ -183,7 +272,7 @@ The first command set uses familiar tmux names and aliases:
 | `paste-buffer` / `pasteb` | Paste the local copy buffer into the focused pane |
 | `refresh-client` / `refresh` | Redraw the terminal |
 | `detach-client` / `detach` | Detach this client |
-| `list-keys` / `lsk` | Open help |
+| `list-keys` / `lsk` | Open the shortcut guide |
 | `take-input` / `acquire-input` | Request the focused pane's input or reclaim it from a borrower |
 | `release-input` | Give up input |
 | `allow-input` / `decline-input` | Answer another client's request |

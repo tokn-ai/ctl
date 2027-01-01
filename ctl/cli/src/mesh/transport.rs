@@ -12,7 +12,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncWrite};
 use uuid::Uuid;
 
-use super::{Directory, Error, Request, State, VERSION, keys::Change, routes::Route, store};
+use super::{
+  Directory, Error, MANAGED, Request, State, VERSION,
+  keys::Change,
+  policy::{Session, Update},
+  routes::Route,
+  store,
+};
+
+mod managed;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Selection {
@@ -22,14 +30,19 @@ pub(crate) struct Selection {
   expect: Uuid,
   #[arg(long)]
   account: Option<Uuid>,
+  #[arg(long)]
+  ticket: Option<Uuid>,
 }
 
 impl Selection {
   fn verify(&self) -> Result<State, Error> {
-    if self.protocol != VERSION {
+    if self.protocol != VERSION && self.protocol != super::MANAGED {
       return Err(Error::Protocol);
     }
     let state = store::load()?;
+    if (self.protocol == VERSION) != state.trust.is_none() {
+      return Err(Error::Protocol);
+    }
     if state.local.machine_id != self.expect {
       return Err(Error::Identity);
     }
@@ -53,6 +66,10 @@ enum Operation {
   Directory { offer: Option<Directory> },
   Submit { request: Request },
   Key { change: Change },
+  Pair,
+  Pull,
+  Push { update: Box<Update> },
+  Shell,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +78,9 @@ enum Reply {
   Directory { directory: Directory },
   Queued,
   Key { changed: bool },
+  Accepted,
+  Scoped { update: Box<Update> },
+  Ticket { ticket: Uuid },
 }
 
 async fn receive<T: DeserializeOwned>(input: &mut (impl AsyncRead + Unpin)) -> Result<T, Error> {
@@ -82,6 +102,12 @@ async fn send<T: Serialize>(
 pub(super) async fn serve(selection: Selection) -> Result<(), Error> {
   let mut stdout = tokio::io::stdout();
   let state = selection.verify()?;
+  if selection.ticket.is_some() {
+    return Err(Error::Protocol);
+  }
+  if state.trust.is_some() {
+    return managed::serve(&selection, &state, &mut stdout).await;
+  }
   send(
     &mut stdout,
     &Hello {
@@ -110,19 +136,31 @@ pub(super) async fn serve(selection: Selection) -> Result<(), Error> {
       Reply::Queued
     }
     Operation::Key { change } => Reply::Key {
-      changed: change.apply(state.local.machine_id)?,
+      changed: change.apply(&state, None)?,
     },
+    _ => return Err(Error::Protocol),
   };
   send(&mut stdout, &reply).await
 }
 
 pub(super) async fn enter(selection: Selection) -> Result<i32, Error> {
-  selection.verify()?;
+  let state = selection.verify()?;
+  if state.trust.is_some() {
+    managed::consume(&state, selection.ticket.ok_or(Error::Permission)?)?;
+  } else if selection.ticket.is_some() {
+    return Err(Error::Protocol);
+  }
   Ok(crate::connection::plain_shell(&ConnectionTargetDto::Local, None).await?)
 }
 
 impl Route {
-  async fn ssh(&self, expect: Uuid, shell: bool) -> Result<Command, Error> {
+  async fn ssh(
+    &self,
+    expect: Uuid,
+    shell: bool,
+    protocol: ProtocolVersion,
+    ticket: Option<Uuid>,
+  ) -> Result<Command, Error> {
     let target = self.target.to_ssh_target()?;
     let mut ssh = if shell {
       Command::new("ssh")
@@ -168,40 +206,105 @@ impl Route {
     let account = self
       .account()?
       .map_or_else(String::new, |id| format!(" --account {id}"));
+    let ticket = ticket.map_or_else(String::new, |id| format!(" --ticket {id}"));
     ssh.arg(format!(
-      "{binary} mesh {action} --protocol {VERSION} --expect {expect}{account}"
+      "{binary} mesh {action} --protocol {protocol} --expect {expect}{account}{ticket}"
     ));
     Ok(ssh)
   }
 
-  pub async fn shell(&self, id: Uuid) -> Result<i32, Error> {
-    Ok(connection::run_process(self.ssh(id, true).await?)?)
+  pub async fn shell(&self, id: Uuid, session: Option<Session<'_>>) -> Result<i32, Error> {
+    let (protocol, ticket) = if session.is_some() {
+      let Reply::Ticket { ticket } = self.exchange(id, Operation::Shell, session).await? else {
+        return Err(Error::Protocol);
+      };
+      (MANAGED, Some(ticket))
+    } else {
+      (VERSION, None)
+    };
+    Ok(connection::run_process(
+      self.ssh(id, true, protocol, ticket).await?,
+    )?)
+  }
+
+  pub async fn pair(&self, id: Uuid, session: Session<'_>) -> Result<(), Error> {
+    match self.exchange(id, Operation::Pair, Some(session)).await? {
+      Reply::Accepted => Ok(()),
+      _ => Err(Error::Protocol),
+    }
+  }
+
+  pub async fn sync(
+    &self,
+    id: Uuid,
+    session: Session<'_>,
+    push: bool,
+  ) -> Result<Option<Update>, Error> {
+    let operation = if push {
+      Operation::Push {
+        update: Box::new(session.trust.export(session.view.name(), id)?),
+      }
+    } else {
+      Operation::Pull
+    };
+    match self.exchange(id, operation, Some(session)).await? {
+      Reply::Scoped { update } if !push && update.view.name() == session.view.name() => {
+        Ok(Some(*update))
+      }
+      Reply::Accepted if push => Ok(None),
+      _ => Err(Error::Protocol),
+    }
   }
 
   pub async fn pull(&self, id: Uuid, offer: Option<Directory>) -> Result<Directory, Error> {
-    match self.exchange(id, Operation::Directory { offer }).await? {
+    match self
+      .exchange(id, Operation::Directory { offer }, None)
+      .await?
+    {
       Reply::Directory { directory } if directory.source.machine_id == id => Ok(directory),
       _ => Err(Error::Protocol),
     }
   }
 
-  pub async fn submit(&self, id: Uuid, request: Request) -> Result<(), Error> {
-    match self.exchange(id, Operation::Submit { request }).await? {
+  pub async fn submit(
+    &self,
+    id: Uuid,
+    request: Request,
+    session: Option<Session<'_>>,
+  ) -> Result<(), Error> {
+    match self
+      .exchange(id, Operation::Submit { request }, session)
+      .await?
+    {
       Reply::Queued => Ok(()),
       _ => Err(Error::Protocol),
     }
   }
 
-  pub async fn change(&self, id: Uuid, change: Change) -> Result<bool, Error> {
+  pub async fn change(
+    &self,
+    id: Uuid,
+    change: Change,
+    session: Option<Session<'_>>,
+  ) -> Result<bool, Error> {
     change.validate(id)?;
-    match self.exchange(id, Operation::Key { change }).await? {
+    match self
+      .exchange(id, Operation::Key { change }, session)
+      .await?
+    {
       Reply::Key { changed } => Ok(changed),
       _ => Err(Error::Protocol),
     }
   }
 
-  async fn exchange(&self, id: Uuid, operation: Operation) -> Result<Reply, Error> {
-    let mut command = tokio::process::Command::from(self.ssh(id, false).await?);
+  async fn exchange(
+    &self,
+    id: Uuid,
+    operation: Operation,
+    session: Option<Session<'_>>,
+  ) -> Result<Reply, Error> {
+    let protocol = if session.is_some() { MANAGED } else { VERSION };
+    let mut command = tokio::process::Command::from(self.ssh(id, false, protocol, None).await?);
     command
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
@@ -221,16 +324,20 @@ impl Route {
     let result = tokio::time::timeout(Duration::from_secs(45), async {
       let mut input = input.ok_or(Error::Closed)?;
       let mut output = output.ok_or(Error::Closed)?;
-      let hello: Hello = receive(&mut input).await?;
-      if hello.protocol_version != VERSION {
-        return Err(Error::Protocol);
-      }
-      if hello.machine_id != id {
-        return Err(Error::Identity);
-      }
-      send(&mut output, &operation).await?;
+      let reply = if let Some(session) = session {
+        managed::exchange(session, id, operation, &mut input, &mut output).await?
+      } else {
+        let hello: Hello = receive(&mut input).await?;
+        if hello.protocol_version != VERSION {
+          return Err(Error::Protocol);
+        }
+        if hello.machine_id != id {
+          return Err(Error::Identity);
+        }
+        send(&mut output, &operation).await?;
+        receive(&mut input).await?
+      };
       drop(output);
-      let reply = receive(&mut input).await?;
       if !child.wait().await?.success() {
         return Err(Error::Closed);
       }

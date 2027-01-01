@@ -6,6 +6,7 @@ The root Cargo workspace includes these tools.
 
 - `ctmux` provides persistent terminal sessions and a workspace for local and saved hosts.
 - `ctl` provides local and SSH-authorized access to terminal sessions and managed tasks.
+- [ctl mobile](apps/mobile/README.md) connects to ctmux over SSH with a Flutter interface and a native wgpu terminal.
 - `ctream` discovers, streams, and controls X11 and Wayland sessions independently of `ctld`.
 - [`vpnd`](vpnd/README.md) runs one userspace VPN profile behind a loopback SOCKS5 proxy.
 
@@ -959,11 +960,21 @@ can be ended.
 
 ### Experimental SSH mesh
 
-`ctl mesh init NAME` enables an experimental [machine directory](docs/mesh.md)
-for this CLI profile. Each machine keeps its own SSH private keys, routes and
-Tailscale identity. Optionally [create a signed mesh](docs/mesh-groups.md)
-to separate controllers, targets, replicas, routers and SSH approvers by group.
-Unix targets can accept expiring SSH keys or short-lived OpenSSH certificates.
+Start a [signed mesh](docs/mesh-groups.md) from an account that already has
+verified SSH access to a saved host named `prod`. Install a current `ctl` on
+both accounts. Choose a new private recovery file and confirm enrollment.
+
+```sh
+ctl mesh create home
+ctl mesh add prod --role target --tag linux,vultr
+ctl mesh status
+ctl mesh ssh prod
+```
+
+Group roles separate controllers, targets, replicas, routers and SSH approvers.
+SSH private keys, addresses, routes and Tailscale identities stay local.
+Use `ctl mesh sync --push` after adding more hosts to update earlier members.
+The original [unsigned directory](docs/mesh.md) remains available.
 
 ### Local diagnostics and audit
 

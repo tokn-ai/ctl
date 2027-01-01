@@ -1,0 +1,7 @@
+rust_input: crate::api
+rust_root: rust/
+dart_output: lib/src/rust
+rust_output: rust/src/frb_generated.rs
+web: false
+add_mod_to_lib: false
+auto_upgrade_dependency: false

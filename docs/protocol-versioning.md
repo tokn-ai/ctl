@@ -82,6 +82,21 @@ device cards, recovery-signed ownership, scoped policy updates and signed key
 requests. OpenSSH verifies user certificates independently. Product versions,
 ordinary SSH, agent, helper, desktop and daemon contracts are unchanged.
 
+`ctl_mesh` **1.0.3** (build 3) adds first enrollment over a verified saved SSH
+login. `mesh add` invokes `mesh bootstrap --protocol 1.0.3` with the optional
+saved account pin. The first frame includes the version, a nonce, the expected
+authority and group revision, a proposed name and any known device ID. The
+device signs an offer binding the first frame, a second nonce and its public
+identity. The owner signs a commit binding that offer and the recipient's
+scoped update. The device signs a receipt over the commit after saving it.
+The 64 KiB framing, signature format and stored membership data are unchanged.
+
+Both endpoints must support 1.0.3 for `add`. There is no fallback to unsigned
+enrollment. The CLI continues to advertise 1.0.2 (build 2) for signed files,
+ordinary signed peer operations and shell tickets, and 1.0.1 (build 1) for
+unsigned profiles. Pushing pending revisions sends individual 1.0.2 updates.
+Product releases and all other named protocols are unchanged.
+
 `ctream_sdk` starts at 1.0.1 (build 1) for local automation clients invoking
 the `ctream` executable. The SDK selects `do TARGET --protocol 1.0.1` and
 optionally `--window ID`. The CLI reads one JSON operation from stdin and

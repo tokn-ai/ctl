@@ -10,6 +10,7 @@ use ctl_client::hosts::ConnectionTargetDto;
 use ctl_core::protocol::ProtocolVersion;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::process::{ChildStdin, ChildStdout};
 use uuid::Uuid;
 
 use super::{
@@ -20,7 +21,10 @@ use super::{
   store,
 };
 
+mod bootstrap;
 mod managed;
+pub(crate) use bootstrap::Bootstrap;
+pub(super) use bootstrap::serve as bootstrap;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Selection {
@@ -153,14 +157,22 @@ pub(super) async fn enter(selection: Selection) -> Result<i32, Error> {
   Ok(crate::connection::plain_shell(&ConnectionTargetDto::Local, None).await?)
 }
 
-impl Route {
-  async fn ssh(
-    &self,
-    expect: Uuid,
-    shell: bool,
+enum Remote {
+  Peer {
     protocol: ProtocolVersion,
+    expect: Uuid,
+  },
+  Enter {
+    protocol: ProtocolVersion,
+    expect: Uuid,
     ticket: Option<Uuid>,
-  ) -> Result<Command, Error> {
+  },
+  Bootstrap,
+}
+
+impl Route {
+  async fn ssh(&self, remote: Remote) -> Result<Command, Error> {
+    let shell = matches!(remote, Remote::Enter { .. });
     let target = self.target.to_ssh_target()?;
     let mut ssh = if shell {
       Command::new("ssh")
@@ -202,14 +214,22 @@ impl Route {
       }
       ctl_client::RemotePlatform::Windows => "ctl.exe",
     };
-    let action = if shell { "enter" } else { "peer" };
+    let action = match remote {
+      Remote::Peer { protocol, expect } => format!("peer --protocol {protocol} --expect {expect}"),
+      Remote::Enter {
+        protocol,
+        expect,
+        ticket,
+      } => {
+        let ticket = ticket.map_or_else(String::new, |id| format!(" --ticket {id}"));
+        format!("enter --protocol {protocol} --expect {expect}{ticket}")
+      }
+      Remote::Bootstrap => format!("bootstrap --protocol {}", super::SETUP),
+    };
     let account = self
       .account()?
       .map_or_else(String::new, |id| format!(" --account {id}"));
-    let ticket = ticket.map_or_else(String::new, |id| format!(" --ticket {id}"));
-    ssh.arg(format!(
-      "{binary} mesh {action} --protocol {protocol} --expect {expect}{account}{ticket}"
-    ));
+    ssh.arg(format!("{binary} mesh {action}{account}"));
     Ok(ssh)
   }
 
@@ -223,7 +243,13 @@ impl Route {
       (VERSION, None)
     };
     Ok(connection::run_process(
-      self.ssh(id, true, protocol, ticket).await?,
+      self
+        .ssh(Remote::Enter {
+          protocol,
+          expect: id,
+          ticket,
+        })
+        .await?,
     )?)
   }
 
@@ -304,7 +330,37 @@ impl Route {
     session: Option<Session<'_>>,
   ) -> Result<Reply, Error> {
     let protocol = if session.is_some() { MANAGED } else { VERSION };
-    let mut command = tokio::process::Command::from(self.ssh(id, false, protocol, None).await?);
+    self
+      .transfer(
+        Remote::Peer {
+          protocol,
+          expect: id,
+        },
+        async move |input, output| {
+          if let Some(session) = session {
+            managed::exchange(session, id, operation, input, output).await
+          } else {
+            let hello: Hello = receive(input).await?;
+            if hello.protocol_version != VERSION {
+              return Err(Error::Protocol);
+            }
+            if hello.machine_id != id {
+              return Err(Error::Identity);
+            }
+            send(output, &operation).await?;
+            receive(input).await
+          }
+        },
+      )
+      .await
+  }
+
+  async fn transfer<T>(
+    &self,
+    remote: Remote,
+    exchange: impl AsyncFnOnce(&mut ChildStdout, &mut ChildStdin) -> Result<T, Error>,
+  ) -> Result<T, Error> {
+    let mut command = tokio::process::Command::from(self.ssh(remote).await?);
     command
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
@@ -324,19 +380,7 @@ impl Route {
     let result = tokio::time::timeout(Duration::from_secs(45), async {
       let mut input = input.ok_or(Error::Closed)?;
       let mut output = output.ok_or(Error::Closed)?;
-      let reply = if let Some(session) = session {
-        managed::exchange(session, id, operation, &mut input, &mut output).await?
-      } else {
-        let hello: Hello = receive(&mut input).await?;
-        if hello.protocol_version != VERSION {
-          return Err(Error::Protocol);
-        }
-        if hello.machine_id != id {
-          return Err(Error::Identity);
-        }
-        send(&mut output, &operation).await?;
-        receive(&mut input).await?
-      };
+      let reply = exchange(&mut input, &mut output).await?;
       drop(output);
       if !child.wait().await?.success() {
         return Err(Error::Closed);

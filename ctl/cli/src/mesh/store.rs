@@ -116,7 +116,7 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
   Ok(())
 }
 
-fn existing() -> Result<Option<State>, Error> {
+pub(super) fn existing() -> Result<Option<State>, Error> {
   let open = || {
     Ok::<_, Error>(
       private_fs::options()

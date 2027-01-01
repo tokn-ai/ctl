@@ -17,16 +17,7 @@ pub struct SelectionSettings {
   pub after_copy: AfterCopy,
 }
 
-/// What releasing a completed mouse drag does.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum MouseRelease {
-  /// Complete the selection without changing either clipboard.
-  #[default]
-  Select,
-  /// Copy, then apply the configured `after_copy` behavior.
-  Copy,
-}
+pub use ctmux_terminal::MouseRelease;
 
 /// What happens after either an explicit copy key or a configured mouse copy.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]

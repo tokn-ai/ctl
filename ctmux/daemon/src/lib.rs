@@ -9,6 +9,8 @@ mod server;
 mod session;
 #[cfg(unix)]
 mod shell_reporter;
+#[cfg(all(unix, feature = "test-fixtures"))]
+pub mod test_fixtures;
 #[cfg(unix)]
 mod unix_fd;
 mod workspace_runtime;

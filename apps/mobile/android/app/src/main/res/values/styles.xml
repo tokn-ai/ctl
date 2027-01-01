@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="canvas">#0F1218</color>
+  <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+    <item name="android:windowBackground">@color/canvas</item>
+    <item name="android:colorBackground">@color/canvas</item>
+  </style>
+  <style name="LaunchTheme" parent="NormalTheme"/>
+</resources>

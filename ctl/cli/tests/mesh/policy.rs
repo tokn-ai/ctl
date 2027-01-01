@@ -157,6 +157,9 @@ fn enrollment_pins_both_sides_and_scopes_replication_by_group() {
   controller.import(&updated, &pin);
   controller.import(&updated, &pin);
   assert!(!controller.list().to_string().contains(&target));
+  let removed = controller.status();
+  assert_eq!(removed["groups"][0]["members"][0]["status"], "removed");
+  assert!(!removed.to_string().contains(&target));
   fs::write(controller.0.join("view"), view).unwrap();
   controller.fails(&["mesh", "import", "view"], "Stale");
   controller.fails(

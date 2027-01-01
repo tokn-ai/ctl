@@ -35,6 +35,7 @@ pub struct ReconnectLeases {
 }
 
 impl ReconnectLeases {
+  #[must_use]
   pub const fn new(input: bool, layout: bool) -> Self {
     Self {
       input,
@@ -63,6 +64,7 @@ impl ReconnectLeases {
     }
   }
 
+  #[must_use]
   pub const fn requested(self, lease: LeaseKind) -> bool {
     match lease {
       LeaseKind::Input => self.input,
@@ -77,6 +79,7 @@ impl ReconnectLeases {
     }
   }
 
+  #[must_use]
   pub fn intended_ownership(self, lease: LeaseKind, observed: bool) -> bool {
     self.explicit_change(lease).unwrap_or(observed)
   }
@@ -97,6 +100,7 @@ pub struct Pane {
   pending_move: Option<String>,
   pending_resizes: BTreeMap<String, tokio::time::Instant>,
   events: AttachmentEvents,
+  buffered: Option<Box<AttachmentEvent>>,
   pub token: String,
   pub reconnect_leases: ReconnectLeases,
   input_deadline: Option<tokio::time::Instant>,
@@ -184,6 +188,7 @@ fn replay_history(
   Ok(prepared)
 }
 
+#[must_use]
 pub fn identity() -> ClientIdentity {
   ClientIdentity {
     name: "ctmux-tui".into(),
@@ -192,13 +197,18 @@ pub fn identity() -> ClientIdentity {
 }
 
 impl Pane {
-  #[cfg(all(test, unix))]
-  pub(crate) async fn wait_for_controller_exit(&mut self) {
+  /// Wait for the background controller without consuming its final events.
+  ///
+  /// # Panics
+  /// Panics if the background attachment task panicked.
+  pub async fn wait_for_controller_exit(&mut self) {
     if let Some(runner) = self.runner.take() {
       runner.await.expect("attachment controller task panicked");
     }
   }
 
+  /// # Errors
+  /// Reports transport, attachment and initial checkpoint failures.
   pub async fn open(
     transport: &dyn Transport,
     terminal_id: &str,
@@ -213,9 +223,10 @@ impl Pane {
     let resuming = token.is_some();
     let attached = deadline::request(transport, "attach terminal", async {
       Ok(if let Some(token) = token {
-        ctmux_client::resume_attach(stream, &identity(), token, request.clone()).await?
+        ctmux_client::resume_attach(stream, &transport.client_identity(), token, request.clone())
+          .await?
       } else {
-        ctmux_client::session::SessionClient::new(stream, identity())
+        ctmux_client::session::SessionClient::new(stream, transport.client_identity())
           .attach(request.clone())
           .await?
       })
@@ -237,7 +248,7 @@ impl Pane {
         history_cache = cache;
         deadline::request(transport, "attach terminal", async {
           Ok(
-            ctmux_client::session::SessionClient::new(stream, identity())
+            ctmux_client::session::SessionClient::new(stream, transport.client_identity())
               .attach(request)
               .await?,
           )
@@ -282,6 +293,7 @@ impl Pane {
       pending_move: None,
       pending_resizes: BTreeMap::new(),
       events,
+      buffered: None,
       token,
       reconnect_leases: leases,
       input_deadline: input_deadline(&attached.input_lease),
@@ -349,6 +361,8 @@ impl Pane {
     }
   }
 
+  /// # Errors
+  /// Rejects a missing request, a decision outside this viewer’s role or a closed connection.
   pub async fn respond_input(&self, decision: InputDecision) -> Result<()> {
     let status = self.lease_status(LeaseKind::Input);
     let pending = status
@@ -371,6 +385,7 @@ impl Pane {
     Ok(())
   }
 
+  #[must_use]
   pub fn input_notice(&self, prefix: &str, background: Option<usize>) -> Option<String> {
     if !self.connected || self.ended.is_some() {
       return None;
@@ -429,11 +444,36 @@ impl Pane {
     }
   }
 
+  /// Sleep until there is work for an event-driven viewer. Cancellation is
+  /// safe, since the first event is kept here for the next call to `drain`.
+  pub async fn wait_for_activity(&mut self) {
+    if self.buffered.is_some() || !self.connected {
+      return;
+    }
+    let next = self.events.recv();
+    let event = if self.history_job.is_some() || !self.pending_resizes.is_empty() {
+      // The background hydration job can finish without a new wire event.
+      let Ok(event) = tokio::time::timeout(Duration::from_millis(16), next).await else {
+        return;
+      };
+      event
+    } else {
+      next.await
+    };
+    self.buffered = event.map(Box::new);
+  }
+
+  /// # Errors
+  /// Reports an invalid presentation acknowledgement or failed terminal reply.
   pub async fn drain(&mut self) -> Result<Option<String>> {
     let mut message = None;
     // Fairness: a noisy PTY must not starve input or sibling renderers.
     for _ in 0..64 {
-      let event = match self.events.try_recv() {
+      let event = match self
+        .buffered
+        .take()
+        .map_or_else(|| self.events.try_recv(), |event| Ok(*event))
+      {
         Ok(event) => event,
         Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
         Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
@@ -478,6 +518,8 @@ impl Pane {
     Ok(message)
   }
 
+  /// # Errors
+  /// Reports a full command queue or a rejected resize command.
   pub async fn resize_pane(
     &mut self,
     terminal_id: String,
@@ -494,6 +536,8 @@ impl Pane {
       .await
   }
 
+  /// # Errors
+  /// Reports an overlapping move or a rejected swap command.
   pub async fn swap_pane(
     &mut self,
     target: PaneTarget,
@@ -509,6 +553,8 @@ impl Pane {
       .await
   }
 
+  /// # Errors
+  /// Reports an overlapping move or a rejected pane command.
   pub async fn break_pane(
     &mut self,
     target: PaneTarget,
@@ -545,6 +591,8 @@ impl Pane {
     self.move_result = None;
   }
 
+  /// # Errors
+  /// Reports a full command queue or a rejected divider command.
   pub async fn resize_divider(&mut self, divider: DividerResize, request_id: String) -> Result<()> {
     let control = self.control.clone();
     self
@@ -884,6 +932,7 @@ impl Pane {
     }
   }
 
+  #[must_use]
   pub fn freeze_history(&self, width: usize) -> crate::copy::CopyMode {
     self
       .window
@@ -902,12 +951,14 @@ impl Pane {
   }
 
   /// A local archive cannot promise rows that were never requested.
+  #[must_use]
   pub fn archive_history_gap(&self) -> bool {
     self.model.coverage != HistoryCoverage::Complete
       || self.history_snapshot_id.is_some()
       || self.window.deferred_rows != 0
   }
 
+  #[must_use]
   pub fn history_state(&self) -> Option<&'static str> {
     if self.history_snapshot_id.is_some() {
       return Some("syncing");
@@ -920,6 +971,7 @@ impl Pane {
     }
   }
 
+  #[must_use]
   pub fn history_status(&self) -> String {
     let count = crate::copy::format_line_count(self.model.history_rows());
     let status = format!("history {count} lines");

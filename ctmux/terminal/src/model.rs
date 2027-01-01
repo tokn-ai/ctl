@@ -25,6 +25,7 @@ pub enum HistoryCoverage {
 }
 
 impl HistoryCoverage {
+  #[must_use]
   pub fn verified(limited: bool) -> Self {
     if limited {
       Self::Limited
@@ -54,6 +55,7 @@ pub struct Model {
 }
 
 impl Model {
+  #[must_use]
   pub fn new(size: &TerminalSize) -> Self {
     Self {
       vt: avt::Vt::builder()
@@ -90,6 +92,7 @@ impl Model {
     self.scrollback_reset = 0;
   }
 
+  #[must_use]
   pub fn modify_other_keys(&self) -> ModifyOtherKeys {
     if self.extended_keys {
       self.input_modes.modify_other_keys()
@@ -202,6 +205,7 @@ impl Model {
     true
   }
 
+  #[must_use]
   pub fn copy_lines(&self) -> Vec<String> {
     let mut lines = self.history.clone();
     lines.extend(self.vt.text());
@@ -209,6 +213,7 @@ impl Model {
   }
 
   /// Retained physical scrollback rows; the live screen is counted only in copy mode.
+  #[must_use]
   pub fn history_rows(&self) -> usize {
     if self.buffer_state.active_buffer_type() != avt::terminal::BufferType::Primary {
       return 0;
@@ -244,11 +249,13 @@ impl Model {
       .sum();
   }
 
+  #[must_use]
   pub fn primary_active(&self) -> bool {
     self.buffer_state.active_buffer_type() == avt::terminal::BufferType::Primary
   }
 
   /// Physical rows before a frozen copy view. Never include the live grid.
+  #[must_use]
   pub fn older_rows(&self, count: usize) -> Vec<TerminalHistoryRow> {
     let mut unwrapper = avt::util::TextUnwrapper::new();
     self
@@ -313,6 +320,9 @@ impl Model {
     self.count_legacy_history_rows();
   }
 
+  ///
+  /// # Panics
+  /// Panics if a previously validated UTF-8 prefix fails decoding.
   pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
     self.pending.extend_from_slice(bytes);
     let mut replies = Vec::new();

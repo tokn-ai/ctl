@@ -1,8 +1,8 @@
 //! Reusable local terminal UI, shared by ctmux and the legacy ctmux-tui launcher.
+use ctmux_terminal::{copy, deadline, model, pane, transport};
+
 mod actions;
 mod app;
-mod copy;
-mod deadline;
 #[cfg(test)]
 mod deadline_tests;
 mod divider;
@@ -12,20 +12,15 @@ mod input;
 mod keys;
 mod maintenance;
 mod menu;
-mod model;
-mod pane;
 mod prompt;
 mod render;
 mod settings;
 mod shortcuts;
 mod terminal;
-mod transport;
 mod workspace;
 
 #[cfg(all(test, unix))]
-#[path = "../tests/support/daemon.rs"]
-#[allow(dead_code)]
-mod test_daemon;
+use ctmuxd::test_fixtures as test_daemon;
 
 pub use settings::{AfterCopy, MouseRelease, SelectionSettings, Settings};
 pub use transport::{ConnectFuture, Duplex, PaneConnectFuture, Stream, Transport};

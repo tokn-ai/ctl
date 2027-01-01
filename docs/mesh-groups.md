@@ -28,8 +28,9 @@ ctl mesh ssh prod
 ```
 
 1. **Create** prompts for a new recovery key file. Keep it private and offline.
-   Anyone with it can replace the owner. A fresh profile uses the device name
-   and grants the owner `control,approve` in the first group. Override with
+   Anyone with it can replace the owner. A fresh profile uses the device
+   name if it is a valid machine name, otherwise `owner`. It grants the
+   owner `control,approve` in the first group. Override these defaults with
    `--name` and `--role`. An initialized profile keeps its machine ID and name.
 2. **Add** asks for confirmation and uses the selected saved host's SSH
    account as the trust anchor. It checks the signed device identity, signs

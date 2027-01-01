@@ -15,7 +15,7 @@ use crate::table;
 pub(crate) struct Create {
   /// First group. Omit only for the original, already initialized owner-only setup.
   group: Option<String>,
-  /// Local name for a fresh profile. Defaults to the device name.
+  /// Local name for a fresh profile. Defaults to the device name or "owner".
   #[arg(long, requires = "group")]
   name: Option<String>,
   /// New private recovery file. A terminal can prompt for its location.
@@ -124,11 +124,14 @@ fn initial_state(previous: Option<&State>, args: &Create) -> Result<State, Error
   if args.group.is_none() {
     return Err(Error::Disabled);
   }
-  let name = args
-    .name
-    .clone()
-    .or_else(|| ctl_core::presence::local_identity("ctl", env!("CARGO_PKG_VERSION")).device_name)
-    .ok_or(Error::Invalid("Choose a local machine name with --name."))?;
+  // OS device labels can contain punctuation, exceed 64 bytes or look like
+  // UUID selectors. Only fall back for a name we picked automatically.
+  let name = args.name.clone().unwrap_or_else(|| {
+    ctl_core::presence::local_identity("ctl", env!("CARGO_PKG_VERSION"))
+      .device_name
+      .filter(|name| Machine::validate_name(name).is_ok())
+      .unwrap_or_else(|| "owner".into())
+  });
   let state = State::new(name);
   state.validate()?;
   Ok(state)

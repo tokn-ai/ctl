@@ -35,7 +35,7 @@ fn create_starts_a_named_mesh_using_the_local_device_without_an_unsigned_step() 
   assert!(!state.exists() && !owner.0.join("recovery").exists());
   let create = ["mesh", "create", "home", "--recovery-key", "recovery"];
   fs::write(owner.0.join("recovery"), b"existing").unwrap();
-  owner.fails(&create, "Mesh I/O");
+  owner.fails(&[&create[..], &["--name", "desktop"]].concat(), "Mesh I/O");
   assert_eq!(fs::read(owner.0.join("recovery")).unwrap(), b"existing");
   assert!(!state.exists());
   fs::remove_file(owner.0.join("recovery")).unwrap();
@@ -72,6 +72,29 @@ fn create_starts_a_named_mesh_using_the_local_device_without_an_unsigned_step() 
     &["mesh", "add", "prod", "--yes", "-H", "other"],
     "Omit --host",
   );
+}
+
+#[test]
+fn only_automatic_names_fall_back_when_the_device_label_is_not_a_mesh_name() {
+  let create = ["mesh", "create", "home", "--recovery-key", "offline"];
+  for label in [
+    "",
+    "Taylor’s MacBook",
+    "00000000-0000-4000-8000-000000000001",
+    &"a".repeat(65),
+  ] {
+    let owner = Profile::fresh();
+    owner.fails(&[&create[..], &["--name", label]].concat(), "machine name");
+    assert!(!owner.0.join("offline").exists());
+    success(
+      owner
+        .ctl(&create)
+        .env("CTL_DEVICE_NAME", label)
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(owner.status()["local"]["name"], "owner");
+  }
 }
 
 #[test]

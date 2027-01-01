@@ -51,6 +51,36 @@ describe("per-viewer history demand", () => {
     expect(second).not.toHaveBeenCalled();
   });
 
+  it("does not fetch a queued deep search after it was dismissed", () => {
+    const history = new HistoryWindow();
+    const send = vi.fn().mockResolvedValue(undefined);
+    history.bind(send, true, vi.fn());
+    history.replace("initial", coverage(64));
+    history.installed("initial", 64);
+    history.read(64, 0, 24);
+    history.read(64, 0, 24, true, true);
+    history.releaseFind();
+    history.replace("partial", coverage(256));
+    history.installed("partial", 256);
+    expect(send).toHaveBeenCalledExactlyOnceWith(256);
+    expect(history.depth).toBe(256);
+  });
+
+  it("releases the lease on a failed checkpoint request and can retry", async () => {
+    const history = new HistoryWindow();
+    const send = vi.fn().mockRejectedValueOnce(new Error("closed")).mockResolvedValue(undefined);
+    const native = vi.fn().mockResolvedValue(null);
+    history.bind(send, true, native);
+    history.replace("initial", coverage(64));
+    history.installed("initial", 64);
+    history.read(64, 0, 24, true, true);
+    await vi.waitFor(() => expect(history.finding).toBe(false));
+    expect(native).toHaveBeenCalledWith(send.mock.calls[0][1], { kind: "release" });
+    expect(history.depth).toBeUndefined();
+    history.read(64, 0, 24, true, true);
+    expect(send.mock.calls[1][1]).not.toBe(send.mock.calls[0][1]);
+  });
+
   it("counts locally appended rows and retires demand on clear or detach", () => {
     const history = new HistoryWindow();
     const send = vi.fn().mockResolvedValue(undefined);

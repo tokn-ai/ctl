@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { decodeBase64, encodeBase64, sequenceAtLeast } from "../../lib/bytes";
 import {
   acknowledgeAttachmentEvent,
+  attachmentHistoryFind,
   acquireAttachmentLease,
   detachAttachment,
   openAttachment,
@@ -703,6 +704,7 @@ export function useAttachment(
           // A synchronous renderer error must not detach the live terminal.
           const applyHistory = async () => renderer.syncHistory?.({
             snapshot_id: event.snapshot_id, rows: event.rows,
+            ...(event.find_prefix && { find_prefix: event.find_prefix }),
           }) ?? false;
           void applyHistory().then(finishHistory, () => finishHistory(false));
           break;
@@ -1142,9 +1144,10 @@ export function useAttachment(
         const unbind = renderer.bindHistoryRequest?.(
           // A cursor-only reconnect can inherit a short buffer from a newer
           // peer. Older peers can serve a full checkpoint without a budget.
-          (history_rows) => requestAttachmentCheckpoint(history_windows === false
-            ? { attachment_id } : { attachment_id, history_rows }),
+          (history_rows, find_id) => requestAttachmentCheckpoint(history_windows === false
+            ? { attachment_id } : { attachment_id, history_rows, ...(find_id && { find_id }) }),
           history_windows,
+          (find_id, action) => attachmentHistoryFind({ attachment_id, find_id, action }),
         );
         const close = result.close;
         closeChannelRef.current = () => { unbind?.(); close(); };

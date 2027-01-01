@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { Terminal } from "@xterm/xterm";
 import type { SessionSummary, TerminalSize } from "../../lib/types";
 import { FIND_REVEAL_EVENT, TerminalFind } from "./terminalFind";
+import type { ReadHistoryFind } from "./HistoryWindow";
 import { XtermRenderer } from "./XtermRenderer";
 
 const original_get_context = vi.hoisted(() => {
@@ -402,5 +403,359 @@ describe("terminal scrollback search", () => {
     expect(terminal.select).toHaveBeenCalledExactlyOnceWith(5, length - 1, 6);
     find.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("Find with saved rows in Rust", () => {
+  const prefix = 300;
+  const total = prefix + 256;
+  const saved = Array.from({ length: total }, (_, row) => ({
+    text: row === 20 ? "界面 OLD" : row === 180 ? "old prompt" : "row " + row,
+    wrapped: false,
+  }));
+  const payload = encoder.encode("old live\r\nnext\r\n>\r\n");
+  const coverage = (loaded: number) => ({
+    generation: "1", total_rows: String(loaded), deferred_rows: String(total - loaded), scrollback_limit: String(total),
+  });
+  const position = (row: number, scalar = 0) => (row - prefix) * size.columns + scalar;
+  const ranges = [position(20, 3), position(20, 6), position(180), position(180, 3)];
+
+  function page() {
+    return terminals.find(term => term.element?.closest(".terminal-find-page") && owner.contains(term.element));
+  }
+
+  const read: ReadHistoryFind = async (_, action) => {
+    if (action.kind === "search") return { ranges: action.case_sensitive ? ranges.slice(2) : [...ranges] };
+    if (action.kind === "page") return { rows: saved.slice(action.first, action.first + action.count) };
+    return null;
+  };
+
+  async function requestSearch(search: ReadHistoryFind = read) {
+    const request = vi.fn<(depth: number, find_id?: number) => Promise<void>>().mockResolvedValue(undefined);
+    const native = vi.fn(search);
+    const unbind = renderer.bindHistoryRequest(request, true, native);
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "initial", coverage(64));
+    expect(await renderer.syncHistory({ snapshot_id: "initial", rows: saved.slice(-64) })).toBe(true);
+    renderer.find({ term: "old" });
+    expect(request).toHaveBeenCalledExactlyOnceWith(total, expect.any(Number));
+    const id = request.mock.calls[0][1]!;
+    const install = async () => {
+      await renderer.restoreCheckpoint(size, [], payload, empty, "100", "deep", coverage(total));
+      expect(await renderer.syncHistory({
+        snapshot_id: "deep", rows: saved.slice(prefix), find_prefix: { id, rows: prefix },
+      })).toBe(true);
+    };
+    return { id, request, native, install, unbind };
+  }
+
+  it("finds, selects and copies remote matches while only the live xterm replies", async () => {
+    renderer.dispose();
+    const input = vi.fn(), copy = vi.fn();
+    renderer = new XtermRenderer(owner, input, size, vi.fn(), copy);
+    const { id, native, request, install } = await requestSearch();
+    await install();
+    await matches(3);
+    const live = activeTerminal();
+    expect(live.buffer.normal.baseY).toBe(256);
+    expect(live.getSelection()).toBe("old");
+    expect(page()).toBeUndefined();
+    expect(renderer.getFindStatus().current).toBe(3);
+    expect(renderer.getFindStatus().map?.marks).toHaveLength(3);
+    renderer.navigateFind(1);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("OLD"));
+    expect(page()?.getSelectionPosition()?.start.x).toBe(5);
+    expect(renderer.getFindSelection()).toBe("OLD");
+    expect(renderer.copySelection()).toBe(true);
+    expect(copy).toHaveBeenCalledWith("OLD");
+    expect(live.getSelection()).toBe("");
+    expect(renderer.getFindStatus().current).toBe(1);
+    expect(renderer.getLatestOutputStatus().above_latest).toBe(true);
+    expect(renderer.getReviewDistance()).toBe(total - 19);
+    expect(native).toHaveBeenCalledWith(id, { kind: "page", snapshot_id: "deep", first: 15, count: 12 });
+    await vi.waitFor(() => expect(page()?.element?.querySelector(".terminal-find-current")).toBeTruthy());
+    const data = encoder.encode("\x1b[6n");
+    await renderer.write(data, "104", "100", "raw");
+    expect(input).toHaveBeenCalledTimes(1);
+    expect(input).toHaveBeenCalledWith(encoder.encode("\x1b[4;1R"), true);
+    expect(renderer.resumeSequence()).toBe("104");
+    expect(page()?.getSelection()).toBe("OLD");
+    expect(renderer.getLatestOutputStatus()).toEqual({ above_latest: true, new_output: false });
+    renderer.seekFind(180 / (total + size.rows));
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("old"));
+    await vi.waitFor(() => {
+      const highlight = page()?.element?.querySelector<HTMLElement>(".terminal-find-current");
+      expect(highlight?.style.left).toBe("0%");
+      expect(highlight?.style.width).toBe("25%");
+    });
+    expect(renderer.getFindStatus().current).toBe(2);
+    renderer.jumpToFindMatch(3);
+    expect(live.getSelection()).toBe("old");
+    expect(page()).toBeUndefined();
+    renderer.find({ term: "old", case_sensitive: true, whole_word: true });
+    await matches(2);
+    expect(native).toHaveBeenCalledWith(id, {
+      kind: "search", snapshot_id: "deep", term: "old", case_sensitive: true, whole_word: true,
+    });
+    renderer.clearFind();
+    expect(native).toHaveBeenCalledWith(id, { kind: "release" });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a saved result visible while new results arrive and drops expired rows", async () => {
+    const { install, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(2);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("old"));
+    const data = encoder.encode("\r\nold".repeat(40));
+    await renderer.write(data, String(100 + data.length), "100", "raw");
+    await matches(42);
+    expect(renderer.getFindStatus().current).toBe(1);
+    expect(page()?.getSelection()).toBe("old");
+    expect(renderer.getLatestOutputStatus()).toEqual({ above_latest: true, new_output: true });
+    renderer.jumpToLatestOutput();
+    expect(page()).toBeUndefined();
+    expect(activeTerminal().buffer.normal.baseY).toBe(296);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("checks the join after replay and counts new rows exactly once", async () => {
+    const { id, request } = await requestSearch();
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "deep", coverage(total));
+    const data = encoder.encode("\r\nold".repeat(40));
+    await renderer.write(data, String(100 + data.length), "100", "raw");
+    expect(await renderer.syncHistory({
+      snapshot_id: "deep", rows: saved.slice(prefix), find_prefix: { id, rows: prefix },
+    })).toBe(true);
+    await matches(42);
+    renderer.jumpToFindMatch(1);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("old"));
+    expect(activeTerminal().buffer.normal.baseY).toBe(296);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("renews a pending Find after cursor-only reconnect and keeps older peers on ordinary checkpoints", async () => {
+    const { id, native, unbind } = await requestSearch();
+    unbind?.();
+    expect(native).toHaveBeenCalledWith(id, { kind: "release" });
+    expect(renderer.historyDepth()).toBeUndefined();
+    const renew = vi.fn().mockResolvedValue(undefined);
+    const detach = renderer.bindHistoryRequest(renew, true, native);
+    expect(renew).toHaveBeenCalledExactlyOnceWith(total, expect.any(Number));
+    expect(renew.mock.calls[0][1]).not.toBe(id);
+    detach?.();
+    const legacy = vi.fn().mockResolvedValue(undefined);
+    renderer.bindHistoryRequest(legacy, false, native);
+    expect(legacy).toHaveBeenCalledExactlyOnceWith(total);
+  });
+
+  it("honors Select All between the full manifest and a cancelled Find response", async () => {
+    const { id, request } = await requestSearch();
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "deep", coverage(total));
+    renderer.clearFind();
+    renderer.selectAllOutput();
+    expect(await renderer.syncHistory({
+      snapshot_id: "deep", rows: saved.slice(prefix), find_prefix: { id, rows: prefix },
+    })).toBe(true);
+    expect(request).toHaveBeenLastCalledWith(total);
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "all", coverage(total));
+    await renderer.syncHistory({ snapshot_id: "all", rows: saved });
+    expect(activeTerminal().getSelection()).toContain("row 0");
+  });
+
+  it("cannot release a reopened search when the cancelled checkpoint arrives", async () => {
+    const { id, request, install, native } = await requestSearch();
+    renderer.clearFind();
+    renderer.find({ term: "old" });
+    await install();
+    expect(request).toHaveBeenCalledTimes(2);
+    const next = request.mock.calls[1][1]!;
+    expect(next).not.toBe(id);
+    expect(native).toHaveBeenCalledExactlyOnceWith(id, { kind: "release" });
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "next", coverage(total));
+    await renderer.syncHistory({
+      snapshot_id: "next", rows: saved.slice(prefix), find_prefix: { id: next, rows: prefix },
+    });
+    await matches(3);
+    expect(native).toHaveBeenLastCalledWith(next, expect.objectContaining({ kind: "search", snapshot_id: "next" }));
+  });
+
+  it("coalesces short drafts and ignores a late response for a previous query", async () => {
+    let finish!: () => void;
+    const { install, native, request } = await requestSearch((id, action) =>
+      action.kind === "search" && action.term === "previous"
+        ? new Promise(resolve => { finish = () => resolve(null); }) : read(id, action));
+    await install();
+    await matches(3);
+    native.mockClear();
+    renderer.find({ term: "p" });
+    renderer.find({ term: "pr" });
+    renderer.find({ term: "previous" });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect(native).toHaveBeenCalledOnce();
+    renderer.find({ term: "old" });
+    await matches(3);
+    finish();
+    await Promise.resolve();
+    await matches(3);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("drops the page when the live anchor rotates and requests a fresh complete window", async () => {
+    const { install, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(2);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("old"));
+    const data = encoder.encode("\r\nfresh".repeat(300));
+    await renderer.write(data, String(100 + data.length), "100", "raw");
+    expect(page()).toBeUndefined();
+    expect(request).toHaveBeenLastCalledWith(total);
+    await matches(1);
+  });
+
+  it("searches only the TUI on an alternate screen and renews history after returning", async () => {
+    const { install, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(1);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("OLD"));
+    const enter = encoder.encode("\x1b[?1049h\x1b[Hnew prompt");
+    const exit = encoder.encode("\x1b[?1049l");
+    await renderer.write(enter, String(100 + enter.length), "100", "raw");
+    await matches(0);
+    expect(page()).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+    await renderer.write(exit, String(100 + enter.length + exit.length), String(100 + enter.length), "raw");
+    expect(request).toHaveBeenLastCalledWith(total, expect.any(Number));
+  });
+
+  it("uses the saved viewport when refining a search and invalidates a resized page", async () => {
+    const { install, request, id, native } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(1);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("OLD"));
+    renderer.find({ term: "old", case_sensitive: true });
+    await matches(2);
+    expect(renderer.getFindStatus().current).toBe(1);
+    expect(page()?.getSelection()).toBe("old");
+    await renderer.resize({ ...size, columns: 16 });
+    expect(page()).toBeUndefined();
+    expect(native).toHaveBeenCalledWith(id, { kind: "release" });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("cannot commit a superseded page or a page from a closed attachment", async () => {
+    const pages: (() => void)[] = [];
+    const { install, unbind } = await requestSearch((id, action) => action.kind === "page"
+      ? new Promise(resolve => pages.push(() => resolve(read(id, action)))) : read(id, action));
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(1);
+    expect(pages).toHaveLength(1);
+    renderer.scrollOutput("End");
+    pages.shift()!();
+    await matches(3);
+    expect(page()).toBeUndefined();
+    renderer.jumpToFindMatch(1);
+    await vi.waitFor(() => expect(pages).toHaveLength(1));
+    renderer.jumpToFindMatch(3);
+    pages.shift()!();
+    await matches(3);
+    expect(page()).toBeUndefined();
+    renderer.jumpToFindMatch(2);
+    await vi.waitFor(() => expect(pages).toHaveLength(1));
+    unbind?.();
+    pages.shift()!();
+    await matches(1);
+    expect(page()).toBeUndefined();
+  });
+
+  it.each(["search", "page"])("falls back to a complete window when native %s is unavailable", async kind => {
+    const { install, request } = await requestSearch((id, action) =>
+      action.kind === kind ? Promise.resolve(null) : read(id, action));
+    await install();
+    if (kind === "page") {
+      await matches(3);
+      renderer.jumpToFindMatch(1);
+    }
+    await vi.waitFor(() => expect(request).toHaveBeenLastCalledWith(total));
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "fallback", coverage(total));
+    expect(await renderer.syncHistory({ snapshot_id: "fallback", rows: saved })).toBe(true);
+    await matches(3);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(activeTerminal().buffer.normal.baseY).toBe(total);
+  });
+
+  it("keeps Select All on the full history path", async () => {
+    const { install, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.selectAllOutput();
+    expect(request).toHaveBeenLastCalledWith(total);
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "all", coverage(total));
+    await renderer.syncHistory({ snapshot_id: "all", rows: saved });
+    await matches(3);
+    expect(activeTerminal().getSelection()).toContain("row 0");
+    expect(activeTerminal().getSelection()).toContain("old live");
+  });
+
+  it("honors Home during an active search when handing the page to ordinary scrollback", async () => {
+    const { install, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(2);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("old"));
+    renderer.scrollOutput("Home");
+    expect(request).toHaveBeenLastCalledWith(total);
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "all", coverage(total));
+    await renderer.syncHistory({ snapshot_id: "all", rows: saved });
+    await matches(3);
+    expect(page()).toBeUndefined();
+    expect(activeTerminal().buffer.normal.viewportY).toBe(0);
+    renderer.jumpToFindMatch(2);
+    expect(activeTerminal().getSelection()).toBe("old");
+    expect(activeTerminal().buffer.normal.viewportY).toBe(179);
+  });
+
+  it("releases the native window on close and keeps reading until ordinary scrollback takes over", async () => {
+    const { install, id, native, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(2);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("old"));
+    const distance = renderer.getReviewDistance();
+    renderer.clearFind();
+    expect(native).toHaveBeenCalledWith(id, { kind: "release" });
+    expect(renderer.getReviewDistance()).toBe(distance);
+    expect(page()?.getSelection()).toBe("");
+    expect(page()?.element?.querySelector(".terminal-find-current")).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+    renderer.scrollOutput("PageUp");
+    renderer.scrollOutput("PageUp");
+    expect(request).toHaveBeenLastCalledWith(total);
+    await renderer.restoreCheckpoint(size, [], payload, empty, "100", "scroll", coverage(total));
+    expect(await renderer.syncHistory({ snapshot_id: "scroll", rows: saved })).toBe(true);
+    expect(page()).toBeUndefined();
+    expect(activeTerminal().buffer.normal.viewportY).toBe(175);
+    expect(renderer.getReviewDistance()).toBe(total - 175);
+  });
+
+  it("keeps input on the live parser and leaves a frozen page when its position expires", async () => {
+    const { install, request } = await requestSearch();
+    await install();
+    await matches(3);
+    renderer.jumpToFindMatch(1);
+    await vi.waitFor(() => expect(page()?.getSelection()).toBe("OLD"));
+    page()?.focus();
+    expect(document.activeElement).toBe(activeTerminal().textarea);
+    page()?.select(0, 5, 4);
+    renderer.clearFind();
+    expect(page()?.getSelection()).toBe("界面");
+    const data = encoder.encode("\r\nnext".repeat(40));
+    await renderer.write(data, String(100 + data.length), "100", "raw");
+    expect(page()).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
   });
 });

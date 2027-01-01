@@ -477,6 +477,13 @@ pub struct AttachmentRequestDto {
 pub struct CheckpointRequestDto {
   pub attachment_id: String,
   pub history_rows: Option<u64>,
+  pub find_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HistoryFindPrefix {
+  pub id: u32,
+  pub rows: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -769,6 +776,8 @@ pub enum AttachmentEventDto {
     attachment_id: String,
     snapshot_id: String,
     rows: std::sync::Arc<[TerminalHistoryRow]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    find_prefix: Option<HistoryFindPrefix>,
   },
   Advance {
     kind: ctmux_client::AdvanceKind,
@@ -1274,6 +1283,7 @@ mod tests {
   fn history_ready_references_the_replacement_without_sending_its_screen_or_lines_again() {
     let event = AttachmentEventDto::HistoryReady {
       attachment_id: "viewer".into(),
+      find_prefix: None,
       snapshot_id: "snapshot".into(),
       rows: vec![TerminalHistoryRow {
         text: "styled".into(),

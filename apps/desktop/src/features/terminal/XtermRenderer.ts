@@ -1,4 +1,5 @@
-import { HistoryWindow, MAX_HISTORY_ROWS, type RequestHistory } from "./HistoryWindow";
+import { HistoryWindow, MAX_HISTORY_ROWS, type FindLease, type ReadHistoryFind, type RequestHistory } from "./HistoryWindow";
+import { HistoryFind } from "./historyFind";
 import { ActivityReader } from "./activityReader";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type IBufferRange, type IDisposable } from "@xterm/xterm";
@@ -158,6 +159,7 @@ export class XtermRenderer {
   private latest_output_status = AT_LATEST_OUTPUT;
   private readonly latest_output_listeners = new Set<() => void>();
   private review_distance = 0;
+  private reveal_oldest = false;
   private readonly review_distance_listeners = new Set<() => void>();
   private disposed = false;
 
@@ -198,8 +200,13 @@ export class XtermRenderer {
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
   scrollOutput(key: string): boolean {
-    const terminal = this.active && this.adapters.get(this.active.container);
+    const page = this.terminalFind.saved?.visible;
+    const terminal = page ?? (this.active && this.adapters.get(this.active.container));
     if (!terminal) return false;
+    if (this.terminalFind.saved && key === "End") {
+      this.jumpToLatestOutput();
+      return true;
+    }
     const before = terminal.buffer.active.viewportY;
     switch (key) {
       case "ArrowUp": terminal.scrollLines(-1); break;
@@ -212,17 +219,22 @@ export class XtermRenderer {
     }
     // End can request live output even if a loading preview has no rows to scroll.
     if (key === "End" || before !== terminal.buffer.active.viewportY) this.active?.presenter.discardPreviewPosition();
-    if (key === "Home" || key === "PageUp" || key === "ArrowUp") this.readHistory(terminal);
+    if (page) {
+      const { viewportY, baseY } = page.buffer.normal;
+      if (key === "Home" || viewportY === 0 || viewportY === baseY) this.expandFindPage(key === "Home");
+    } else if (key === "Home" || key === "PageUp" || key === "ArrowUp") this.readHistory(terminal);
     return true;
   }
   selectAllOutput(): void {
     const terminal = this.active && this.adapters.get(this.active.container);
     if (!terminal || !this.active) return;
+    this.endHistoryFind();
     terminal.selectAll();
+    this.terminalFind.keepPosition();
     this.active.historyWindow.selectAll = this.readHistory(terminal, true);
   }
 
-  private readHistory(terminal: Terminal, full = false): boolean {
+  private readHistory(terminal: Terminal, full = false, find = false): boolean {
     const cached = this.active;
     const buffer = terminal.buffer.active;
     if (!cached || this.adapters.get(cached.container) !== terminal || buffer.type !== "normal") return false;
@@ -232,7 +244,7 @@ export class XtermRenderer {
       if (!disk.loading) void this.expandCache(cached, disk);
       return true;
     }
-    return cached.historyWindow.read(buffer.baseY, buffer.viewportY, terminal.rows, full);
+    return cached.historyWindow.read(buffer.baseY, buffer.viewportY, terminal.rows, full, find);
   }
 
   bindHistoryCache(read: ReadCache, preview = false): void {
@@ -277,7 +289,24 @@ export class XtermRenderer {
     }
   }
 
-  bindHistoryRequest(request: RequestHistory, windows?: boolean) { return this.active?.historyWindow.bind(request, windows); }
+  bindHistoryRequest(request: RequestHistory, windows?: boolean, find?: ReadHistoryFind) {
+    return this.bindHistory(this.active, request, windows, find);
+  }
+
+  private bindHistory(cached: CachedTerminal | null, request: RequestHistory, windows?: boolean, find?: ReadHistoryFind) {
+    if (!cached) return;
+    if (cached === this.active) this.terminalFind.setHistory();
+    const unbind = cached.historyWindow.bind(request, windows, find);
+    const terminal = this.adapters.get(cached.container);
+    // A cursor-only reconnect will not send a replacement on its own.
+    if (cached === this.active && terminal && this.terminalFind.searching(terminal)) {
+      this.readHistory(terminal, true, true);
+    }
+    return () => {
+      unbind();
+      if (cached === this.active && !cached.historyWindow.online) this.terminalFind.setHistory();
+    };
+  }
   historyDepth() { return this.active?.historyWindow.depth; }
 
   private activeInput() {
@@ -321,8 +350,8 @@ export class XtermRenderer {
   };
   private bindActiveAdapter(): void {
     const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
-    this.watchSelection(terminal);
     this.terminalFind.setTerminal(terminal ?? null);
+    this.watchSelection(terminal);
   }
   private watchSelection(terminal?: Terminal): void {
     if (!this.on_copy_text || this.selection_terminal === terminal) return;
@@ -336,7 +365,7 @@ export class XtermRenderer {
   }
   copySelection(): boolean {
     if (!this.active || !this.on_copy_text) return false;
-    const text = this.adapters.get(this.active.container)?.getSelection();
+    const text = this.selection_terminal?.getSelection();
     if (!text) return false;
     this.on_copy_text(text);
     return true;
@@ -344,7 +373,7 @@ export class XtermRenderer {
   getFindStatus = this.terminalFind.getStatus;
   subscribeFind = this.terminalFind.subscribe;
   getFindSelection(): string {
-    const terminal = this.active && this.adapters.get(this.active.container);
+    const terminal = this.terminalFind.saved?.visible ?? (this.active && this.adapters.get(this.active.container));
     const range = terminal?.getSelectionPosition();
     if (!terminal || !range) return "";
     // Reject hard breaks before xterm copies a potentially large scrollback.
@@ -359,14 +388,21 @@ export class XtermRenderer {
   find(query: TerminalFindQuery, resume_range?: IBufferRange): void {
     if (this.disposed) return;
     const terminal = this.active && this.adapters.get(this.active.container);
-    if (query.term && terminal) this.readHistory(terminal, true);
     this.terminalFind.setTerminal(terminal ?? null);
-    this.terminalFind.find(query, resume_range);
+    if (query.term && terminal) {
+      if (!this.terminalFind.searching(terminal)) this.terminalFind.setHistory();
+      this.readHistory(terminal, true, true);
+    }
+    this.terminalFind.find(query, resume_range, this.active?.historyWindow.finding);
+    if (!query.term) {
+      this.active?.historyWindow.releaseFind();
+      if (!this.terminalFind.saved?.visible) this.terminalFind.setHistory();
+    }
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
   jumpToFindMatch(position: number): void { this.terminalFind.jumpToMatch(position); }
   seekFind(position: number): void { this.terminalFind.seek(position); }
-  clearFind(): void { this.terminalFind.find({ term: "" }); }
+  clearFind(): void { this.find({ term: "" }); }
   getLatestOutputStatus = (): LatestOutputStatus => this.latest_output_status;
   subscribeLatestOutput = (listener: () => void): (() => void) => {
     if (this.disposed) return () => undefined;
@@ -382,6 +418,12 @@ export class XtermRenderer {
   jumpToLatestOutput(): DOMRect | undefined {
     if (!this.active) return;
     this.active.presenter.discardPreviewPosition();
+    if (this.terminalFind.saved) {
+      this.terminalFind.keepPosition();
+      this.terminalFind.leavePage();
+      this.adapters.get(this.active.container)?.scrollToBottom();
+      return this.liveCursorRect();
+    }
     if (!this.latest_output_status.above_latest) return;
     this.active.latest_output.jump();
     return this.liveCursorRect();
@@ -389,6 +431,7 @@ export class XtermRenderer {
 
   /** Leave history, selection and application-owned mouse gestures alone. */
   canRevealOnClick(): boolean {
+    if (this.terminalFind.saved?.visible) return false;
     const terminal = this.active && this.adapters.get(this.active.container);
     if (!terminal || terminal.hasSelection() || terminal.modes.mouseTrackingMode !== "none") return false;
     const buffer = terminal.buffer.active;
@@ -397,6 +440,7 @@ export class XtermRenderer {
 
   /** Locate the live cell for local panning without moving xterm's scrollback. */
   liveCursorRect(): DOMRect | undefined {
+    if (this.terminalFind.saved?.visible) return;
     const terminal = this.active && this.adapters.get(this.active.container);
     if (!terminal) return;
     const buffer = terminal.buffer.active;
@@ -465,6 +509,8 @@ export class XtermRenderer {
     }
     if (size === this.font_size) return;
     this.font_size = size;
+    const page = this.terminalFind.saved?.visible;
+    if (page) page.options.fontSize = size;
     // Cached tabs refresh after becoming visible in showTerminal.
     this.active?.presenter.refresh();
     this.scheduleCellMeasurement();
@@ -527,7 +573,7 @@ export class XtermRenderer {
       write: (data, sequence, sequence_start, kind) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start, kind)),
       restoreCheckpoint: (...args) => this.restoreTerminal(terminal(), ...args),
       syncHistory: (snapshot) => this.installHistory(current(), snapshot),
-      bindHistoryRequest: (request, windows) => current()?.historyWindow.bind(request, windows),
+      bindHistoryRequest: (request, windows, find) => this.bindHistory(current(), request, windows, find),
       bindHistoryCache: (read, preview) => this.bindCache(current(), read, preview),
       historyDepth: () => current()?.historyWindow.depth,
       pendingHistory: () => current()?.presenter.pendingHistory() ?? null,
@@ -690,17 +736,28 @@ export class XtermRenderer {
     sequence = "0",
     snapshot_id: string | null = null,
     coverage?: HistoryCoverage,
+    review_distance?: number,
   ): Promise<void> {
     // A preview has a sequence for comparison, but cannot resume a stream.
     const preview = coverage && "preview_terminal_id" in coverage;
     return this.applyToTerminal(terminal, preview ? null : sequence, (presenter, cached) => {
+      let distance = review_distance;
+      const saved = this.terminalFind.saved;
+      if (cached === this.active && saved) {
+        if (saved.visible && saved.valid) {
+          distance = this.reveal_oldest ? MAX_HISTORY_ROWS : saved.live.buffer.normal.baseY - saved.top;
+          this.terminalFind.keepPosition();
+        }
+        this.reveal_oldest = false;
+        this.terminalFind.setHistory();
+      }
       if (preview) cached.preview_terminal_id = coverage.preview_terminal_id;
       else {
         if (cached.disk) cached.disk.preview = false;
         cached.historyWindow.replace(snapshot_id, snapshot_id !== null ? coverage : undefined);
       }
       return cached.latest_output.restore(() =>
-        presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id, coverage));
+        presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id, coverage, distance));
     });
   }
 
@@ -709,17 +766,34 @@ export class XtermRenderer {
   }
 
   private async installHistory(cached: CachedTerminal | null, snapshot: HistoryReady): Promise<boolean> {
-    if (!cached || !await cached.presenter.syncHistory(snapshot)) return false;
+    let verified = false;
+    if (!cached || !await cached.presenter.syncHistory(snapshot, () => { verified = true; })) return false;
     const terminal = this.adapters.get(cached.container);
     const history = cached.historyWindow;
-    if (!terminal || !history.installed(snapshot.snapshot_id, terminal.buffer.normal.baseY)) return false;
+    const { snapshot_id, find_prefix } = snapshot;
+    if (!terminal || !history.installed(snapshot_id, terminal.buffer.normal.baseY, find_prefix)) return false;
+    if (find_prefix) {
+      const lease = history.findFor(snapshot_id);
+      const loaded = terminal.buffer.normal.baseY;
+      const capacity = history.capacity(terminal.rows, true, false);
+      if (verified && lease && cached === this.active && !history.selectAll && this.terminalFind.searching(terminal) &&
+          terminal.buffer.active.type === "normal" && loaded >= snapshot.rows.length && loaded <= (capacity ?? 0)) {
+        this.installHistoryFind(cached, terminal, lease, snapshot_id, find_prefix.rows, snapshot.rows.length);
+      } else if (lease) {
+        history.releaseFind();
+      }
+    }
     this.applyHistoryCapacity(terminal, history, false);
     history.observe(terminal.buffer.normal.baseY, terminal.options.scrollback);
     // A search may have started on the disk preview before this attachment
     // knew that the live daemon had additional rows.
-    if (!history.expanding && history.online && this.terminalFind.searching(terminal)) this.readHistory(terminal, true);
+    if (!history.expanding && !history.finding && history.online) {
+      if (history.selectAll && find_prefix) this.readHistory(terminal, true);
+      else if (this.terminalFind.searching(terminal)) this.readHistory(terminal, true, !find_prefix);
+    }
     if (history.selectAll && cached === this.active && terminal.buffer.active.type === "normal") {
       terminal.selectAll();
+      this.terminalFind.keepPosition();
       // An intermediate window may have completed before the queued full request.
       history.selectAll = history.expanding;
     } else {
@@ -728,9 +802,62 @@ export class XtermRenderer {
     return true;
   }
 
+  private endHistoryFind(): void {
+    this.active?.historyWindow.releaseFind();
+    this.terminalFind.setHistory();
+    this.reveal_oldest = false;
+  }
+
+  // Continue past a result page using ordinary scrollback. Keep the page
+  // visible until the next checkpoint can take over its review distance.
+  private expandFindPage(oldest = false): void {
+    const saved = this.terminalFind.saved;
+    if (!saved?.visible || this.active?.historyWindow.expanding) return;
+    this.reveal_oldest = oldest;
+    this.readHistory(saved.live, true);
+  }
+
+  private installHistoryFind(
+    cached: CachedTerminal, live: Terminal, lease: FindLease, snapshot: string, prefix: number, tail: number,
+  ): void {
+    const prepare = (page: Terminal) => {
+      page.textarea?.setAttribute("aria-label", translate(this.locale, "session.terminal_input"));
+      // Only the live parser should receive keystrokes or paste after a click.
+      if (page.textarea) page.textarea.tabIndex = -1;
+      page.textarea?.addEventListener("focus", () => live.focus());
+      const links = installTerminalLinks(page, this.on_open_link, this.on_copy_text, this.on_open_file, () => this.locale);
+      const scroll = page.onScroll(() => {
+        if (this.terminalFind.saved?.visible !== page) return;
+        if (reader.top < -reader.available) return this.terminalFind.leavePage();
+        this.terminalFind.pageScrolled();
+        cached.latest_output.reviewPage(reader.top);
+      });
+      page.element?.addEventListener("wheel", event => {
+        if (event.ctrlKey) return;
+        const { viewportY, baseY } = page.buffer.normal;
+        if ((event.deltaY < 0 && viewportY === 0) || (event.deltaY > 0 && viewportY === baseY)) this.expandFindPage();
+      }, { passive: true });
+      return { dispose() { scroll.dispose(); links.dispose(); } };
+    };
+    const changed = () => {
+      if (this.disposed) return;
+      cached.latest_output.reviewPage(reader.visible ? reader.top : undefined);
+      if (this.active === cached) this.watchSelection(reader.visible ?? live);
+    };
+    const fallback = () => {
+      if (this.terminalFind.saved !== reader) return;
+      this.endHistoryFind();
+      if (this.terminalFind.searching(live)) this.readHistory(live, true);
+    };
+    const reader = new HistoryFind(cached.container, live, lease, snapshot, prefix, tail,
+      cached.historyWindow.limit, prepare, changed, fallback);
+    this.terminalFind.setHistory(reader);
+  }
+
   private applyHistoryCapacity(terminal: Terminal, history: HistoryWindow, live: boolean): void {
     const buffer = terminal.buffer.normal;
-    const reviewing = buffer.viewportY < buffer.baseY || !!terminal.getSelectionPosition() || this.terminalFind.searching(terminal);
+    const reviewing = buffer.viewportY < buffer.baseY || !!terminal.getSelectionPosition() || this.terminalFind.searching(terminal)
+      || this.terminalFind.saved?.live === terminal;
     const capacity = history.capacity(terminal.rows, reviewing, live);
     if (capacity !== undefined) setHistoryCapacity(terminal, capacity);
   }
@@ -870,6 +997,7 @@ export class XtermRenderer {
   }
 
   private disposeTerminal(terminal: CachedTerminal): void {
+    terminal.historyWindow.releaseFind();
     terminal.container.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
     terminal.presenter.dispose();
     terminal.container.remove();
@@ -1018,7 +1146,7 @@ export class XtermRenderer {
     // Output, checkpoint hydration and adapter activation also move the
     // viewport. Only user navigation toward older primary rows is demand.
     const scroll = terminal.onScroll((top) => {
-      if (!projecting && top < last_top && terminal.modes.mouseTrackingMode === "none") this.readHistory(terminal);
+      if (!projecting && top < last_top && !history.finding && terminal.modes.mouseTrackingMode === "none") this.readHistory(terminal);
       last_top = top;
     });
     mount.addEventListener("wheel", (event) => {
@@ -1037,6 +1165,7 @@ export class XtermRenderer {
       const reply = !!service?.onUserInput && !user_input;
       user_input = false;
       if (this.active?.container !== container || mount.parentElement !== container) return;
+      if (!reply) this.terminalFind.leavePage();
       const bytes = encodeTerminalText(data);
       if (reply) this.onInput(bytes, true);
       else this.onInput(bytes);
@@ -1077,6 +1206,7 @@ export class XtermRenderer {
       },
       write: (data, callback, live_output) => {
         projecting = true;
+        const before = terminal.buffer.active.type;
         if (live_output) this.applyHistoryCapacity(terminal, history, true);
         const snapshot = live_output ? latest_output.beforeLiveWrite(terminal, visible) : undefined;
         activity.recording = !!live_output;
@@ -1089,6 +1219,14 @@ export class XtermRenderer {
           latest_output.afterWrite(terminal, snapshot, snapshot !== undefined && visible());
           // Trimming selected scrollback can clear it without a change event.
           if (this.selection_available && this.selection_terminal === terminal) this.publishSelection();
+          const saved = this.terminalFind.saved;
+          if (saved?.live === terminal && !saved.valid) {
+            saved.fallback();
+          } else if (saved?.live === terminal && saved.visible && saved.top < -saved.available) {
+            this.terminalFind.leavePage();
+          } else if (before === "alternate" && terminal.buffer.active.type === "normal" && this.terminalFind.searching(terminal)) {
+            this.readHistory(terminal, true, true);
+          }
           this.terminalFind.changed(terminal);
           callback();
         });
@@ -1104,6 +1242,10 @@ export class XtermRenderer {
         restore?.(terminal);
         history_dirty = true;
         if (resized) {
+          if (this.terminalFind.saved?.live === terminal) {
+            this.endHistoryFind();
+            if (this.terminalFind.searching(terminal)) this.readHistory(terminal, true, true);
+          }
           history.observe(terminal.buffer.normal.baseY, terminal.options.scrollback);
           latest_output.afterWrite(terminal, undefined, false);
           this.terminalFind.changed(terminal, true);

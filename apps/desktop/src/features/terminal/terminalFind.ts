@@ -1,5 +1,6 @@
 import type { IBuffer, IBufferLine, IBufferRange, IDisposable, IMarker, Terminal } from "@xterm/xterm";
 import { findMap, nearestMatch, sameFindMap, type FindMap } from "./findMap";
+import type { HistoryFind } from "./historyFind";
 
 export const FIND_REVEAL_EVENT = "ctmux-find-reveal";
 
@@ -20,6 +21,10 @@ export interface TerminalFindStatus {
 
 const EMPTY_STATUS: TerminalFindStatus = { total: 0, current: 0, searching: false };
 const LIVE_UPDATE_DELAY = 100;
+// Give a checkpoint already on its way a chance to replace a partial count.
+// A stalled remote cannot prevent Find from searching the local buffer.
+const INITIAL_HISTORY_DELAY = 300;
+const SHORT_QUERY_DELAY = 180;
 const SLICE_ROWS = 128;
 const SLICE_MS = 5;
 const MAX_VISIBLE_HIGHLIGHTS = 512;
@@ -29,6 +34,8 @@ const MAX_VISIBLE_HIGHLIGHTS = 512;
 class Matches {
   private cells: number[] = [];
   private first = 0;
+
+  constructor(cells: number[] = []) { this.cells = cells; }
 
   get length(): number { return this.cells.length / 2 - this.first; }
   start(index: number): number { return this.cells[(this.first + index) * 2]; }
@@ -194,8 +201,13 @@ export class TerminalFind {
   private current = -1;
   private resume_range?: IBufferRange;
   private dirty = false;
+  private keep_position = false;
   private reveal_on_publish = false;
   private reveal_on_paint = false;
+  private history?: HistoryFind;
+  private version = 0;
+  private waiting = false;
+  private revealing = false;
   private selected: { range: IBufferRange; index: SearchIndex; shift: number } | undefined;
 
   getStatus = (): TerminalFindStatus => this.status;
@@ -208,22 +220,63 @@ export class TerminalFind {
   setTerminal(terminal: Terminal | null): void {
     if (terminal === this.terminal) return;
     this.reset();
+    this.history?.dispose();
+    this.history = undefined;
     this.terminal = terminal;
     if (this.query.term && terminal) this.start();
     else this.publish(EMPTY_STATUS);
   }
 
+  setHistory(history?: HistoryFind): void {
+    if (this.history === history) return;
+    this.reset();
+    this.history?.dispose();
+    this.history = history;
+    if (this.terminal && this.query.term) this.start();
+  }
+
+  get saved(): HistoryFind | undefined { return this.history; }
+
+  pageScrolled(): void { this.schedulePaint(); }
+
+  // A refresh can replace both the adapter and its index. User navigation
+  // takes precedence until a new query or an explicit jump requests a hit.
+  keepPosition(): void {
+    this.keep_position = true;
+    this.reveal_on_publish = this.reveal_on_paint = false;
+  }
+
+  leavePage(): void {
+    if (!this.history?.visible && !this.revealing) return;
+    this.version++;
+    this.revealing = false;
+    if (this.query.term) this.history?.hide();
+    else this.setHistory();
+    if (this.index) this.publishResults(this.index, this.shift(this.index) ?? 0);
+    this.schedulePaint();
+  }
+
   selectedRange(): IBufferRange | undefined {
+    const index = this.index;
+    if (this.history?.visible && index && this.current >= 0) {
+      const point = (position: number) => {
+        const y = Math.floor(position / index.columns);
+        return { y, x: position - y * index.columns };
+      };
+      return { start: point(index.matches.start(this.current)), end: point(index.matches.end(this.current)) };
+    }
     return this.selected?.range;
   }
 
-  find({ term, case_sensitive = false, whole_word = false }: TerminalFindQuery, resume_range?: IBufferRange): void {
+  find({ term, case_sensitive = false, whole_word = false }: TerminalFindQuery, resume_range?: IBufferRange, loading = false): void {
     const next = normalizeForSearch(term, case_sensitive);
     if (next === this.query.term && case_sensitive === this.query.case_sensitive && whole_word === this.query.whole_word) return;
-    this.reset();
+    // Keep the visible row while a draft narrows or the bar closes.
+    this.reset(!!this.history?.visible);
+    this.keep_position = false;
     this.query = { term: next, case_sensitive, whole_word };
     this.resume_range = resume_range;
-    if (next && this.terminal) this.start();
+    if (next && this.terminal) this.start(loading);
     else this.publish(EMPTY_STATUS);
   }
 
@@ -250,7 +303,7 @@ export class TerminalFind {
   seek(position: number): void {
     if (!Number.isFinite(position)) return;
     this.move(({ matches, columns, buffer }, shift) =>
-      nearestMatch(matches, (position * buffer.length - shift) * columns));
+      nearestMatch(matches, (position * (buffer.length + this.prefix) - this.prefix - shift) * columns));
   }
 
   private move(target: (index: SearchIndex, shift: number) => number): void {
@@ -259,6 +312,7 @@ export class TerminalFind {
     const shift = this.shift(index);
     if (shift === null) return;
     this.current = target(index, shift);
+    this.keep_position = false;
     this.reveal();
     this.publishResults(index, shift);
     this.schedulePaint();
@@ -266,21 +320,48 @@ export class TerminalFind {
 
   dispose(): void {
     this.reset();
+    this.history?.dispose();
+    this.history = undefined;
     this.query = EMPTY_QUERY;
     this.terminal = null;
     this.listeners.clear();
     this.status = EMPTY_STATUS;
   }
 
-  private start(): void {
-    this.reveal_on_publish = true;
+  private start(loading = false): void {
+    this.reveal_on_publish = !this.keep_position;
     this.scroll = this.terminal!.onScroll(() => this.schedulePaint());
     this.publish({ total: 0, current: 0, searching: true });
-    this.schedule(0);
+    const history = this.history;
+    if (!history) return this.schedule(loading ? INITIAL_HISTORY_DELAY : 0);
+    // A common first letter can exceed the native result budget. Coalesce
+    // short drafts before they can trigger a full-window fallback.
+    this.waiting = true;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.searchHistory(history);
+    }, this.query.term.length <= 2 ? SHORT_QUERY_DELAY : 0);
   }
 
-  private reset(): void {
-    this.resume_range = undefined;
+  private searchHistory(history: HistoryFind): void {
+    const version = this.version;
+    void history.search(this.query).then((ranges) => {
+      if (version !== this.version) return;
+      if (!history.valid) return history.fallback();
+      this.waiting = false;
+      this.index = this.createIndex(history.live);
+      this.index.matches = new Matches(ranges);
+      this.schedule(0);
+    }, () => {
+      if (version === this.version) history.fallback();
+    });
+  }
+
+  private reset(keep_page = false): void {
+    this.version++;
+    this.waiting = this.revealing = false;
+    if (keep_page) this.history?.freeze();
+    else this.history?.hide();
     if (this.timer !== null) clearTimeout(this.timer);
     if (this.repaint !== null) cancelAnimationFrame(this.repaint);
     this.timer = null;
@@ -304,11 +385,14 @@ export class TerminalFind {
     this.scan = null;
   }
 
+  private get prefix(): number { return this.history?.available ?? 0; }
+
   private publishResults({ matches, buffer, columns, rows }: SearchIndex, shift: number): void {
-    const map = matches.length > 1 && buffer.length > rows
-      ? findMap(matches, this.current, -shift * columns, buffer.length * columns)
+    const length = buffer.length + this.prefix;
+    const map = matches.length > 1 && length > rows
+      ? findMap(matches, this.current, -(shift + this.prefix) * columns, length * columns)
       : undefined;
-    this.publish({ total: matches.length, current: this.current + 1, searching: !!this.scan, map });
+    this.publish({ total: matches.length, current: this.current + 1, searching: !!this.scan || this.revealing, map });
   }
 
   private publish(status: TerminalFindStatus): void {
@@ -342,7 +426,8 @@ export class TerminalFind {
   }
 
   private advance(): void {
-    if (!this.terminal || !this.query.term) return;
+    if (!this.terminal || !this.query.term || this.waiting) return;
+    if (this.history && !this.history.valid) return this.history.fallback();
     if (!this.scan) {
       let shift = this.index ? this.shift(this.index) : null;
       if (shift === null) this.discardIndex();
@@ -385,11 +470,11 @@ export class TerminalFind {
   private commit(scan: Scan, shift: number): void {
     const { index } = scan;
     const { columns, buffer } = index;
-    const viewport_start = (buffer.viewportY - shift) * columns;
+    const viewport_start = (this.history?.visible ? this.history.top : buffer.viewportY - shift) * columns;
     const had_current = this.current >= 0 && this.current < index.matches.length;
     const previous = had_current ? index.matches.start(this.current) : viewport_start;
     const previous_end = had_current ? index.matches.end(this.current) : null;
-    const start = -shift * columns;
+    const start = -(shift + this.prefix) * columns;
     const retained = index.matches.lowerBound(scan.first * columns);
     const oldest = index.matches.lowerBound(start);
     const new_hits = scan.matches.lowerBound(start);
@@ -408,7 +493,8 @@ export class TerminalFind {
     this.current = Math.min(matches.lowerBound(previous), matches.length - 1);
     // A restored position is a hint. If the terminal changed while hidden,
     // use the viewport match unless both ends still identify a real result.
-    const selection = this.reveal_on_publish && (this.resume_range ?? this.terminal?.getSelectionPosition());
+    const selection = this.reveal_on_publish && (this.resume_range ??
+      (!this.history?.visible && this.terminal?.getSelectionPosition()));
     this.resume_range = undefined;
     if (selection && matches.length) {
       const first = (selection.start.y - shift) * columns + selection.start.x;
@@ -418,8 +504,10 @@ export class TerminalFind {
         this.current = hit;
     }
     if (this.current >= 0 && this.reveal_on_publish) this.reveal();
-    else if (!had_current || matches.start(this.current) !== previous || matches.end(this.current) !== previous_end)
+    else if (!had_current || matches.start(this.current) !== previous || matches.end(this.current) !== previous_end) {
+      if (had_current && (this.history?.visible || this.revealing)) this.leavePage();
       this.clearSelection();
+    }
     this.reveal_on_publish = false;
     this.publishResults(index, shift);
     this.schedulePaint();
@@ -435,6 +523,25 @@ export class TerminalFind {
     const { columns, matches, buffer } = index;
     const start = matches.start(this.current) + shift * columns;
     const end = matches.end(this.current) + shift * columns;
+    const history = this.history;
+    const version = ++this.version;
+    this.revealing = false;
+    if (history && start < 0) {
+      this.clearSelection();
+      this.revealing = true;
+      void history.reveal(start, end).then((shown) => {
+        if (version !== this.version || this.index !== index) return;
+        if (!shown) return history.fallback();
+        this.revealing = false;
+        this.reveal_on_paint = true;
+        this.publishResults(index, shift);
+        this.schedulePaint();
+      }, () => {
+        if (version === this.version) history.fallback();
+      });
+      return;
+    }
+    history?.hide();
     if (start < 0 || end > buffer.length * columns) return;
     const row = Math.floor(start / columns);
     terminal.select(start % columns, row, end - start);
@@ -471,12 +578,13 @@ export class TerminalFind {
     this.overlay = null;
     const index = this.index;
     const terminal = this.terminal;
-    const screen = terminal?.element?.querySelector<HTMLElement>(".xterm-screen");
+    const page = this.history?.visible;
+    const screen = (page ?? terminal)?.element?.querySelector<HTMLElement>(".xterm-screen");
     if (!index || !terminal || !screen || !index.matches.length) return;
     const shift = this.shift(index);
     if (shift === null) return;
     const { columns, matches } = index;
-    const first = index.buffer.viewportY - shift;
+    const first = page ? this.history!.top : index.buffer.viewportY - shift;
     const limit = first + terminal.rows;
     const document = screen.ownerDocument;
     const overlay = document.createElement("div");
@@ -486,13 +594,19 @@ export class TerminalFind {
 
     const paint = (start: number, end: number, current: boolean) => {
       if (start >= end) return;
+      if (page) {
+        start = this.history!.cell(start);
+        end = this.history!.cell(end, true);
+      }
       const start_row = Math.floor(start / columns);
       const end_row = Math.floor((end - 1) / columns);
       for (let row = Math.max(start_row, first); row <= Math.min(end_row, limit - 1); row++) {
-        const left = row === start_row ? start % columns : 0;
-        const line = index.buffer.getLine(row + shift);
-        const right = row === end_row ? (end - 1) % columns + 1
-          : line ? rowColumns(line, index.buffer.getLine(row + shift + 1), columns) : columns;
+        const left = row === start_row ? start - row * columns : 0;
+        const buffer = page?.buffer.normal ?? index.buffer;
+        const y = page ? row - this.history!.first : row + shift;
+        const line = buffer.getLine(y);
+        const right = row === end_row ? end - row * columns
+          : line ? rowColumns(line, buffer.getLine(y + 1), columns) : columns;
         if (right <= left) continue;
         const rect = document.createElement("div");
         rect.className = current ? "terminal-find-highlight terminal-find-current" : "terminal-find-highlight";

@@ -1297,7 +1297,16 @@ export interface HistoryReadyEvent extends AttachmentEventBase {
   event_type: "history_ready";
   snapshot_id: string;
   rows: TerminalHistoryRow[];
+  /** The preceding physical rows are held by this attachment for Find. */
+  find_prefix?: { id: number; rows: number };
 }
+
+export type HistoryFindAction =
+  | { kind: "search"; snapshot_id: string; term: string; case_sensitive: boolean; whole_word: boolean }
+  | { kind: "page"; snapshot_id: string; first: number; count: number }
+  | { kind: "release" };
+
+export type HistoryFindResponse = { ranges: number[] } | { rows: TerminalHistoryRow[] } | null;
 
 export interface AdvanceEvent extends PresentationEventBase {
   event_type: "advance";

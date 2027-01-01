@@ -6,6 +6,7 @@ The root Cargo workspace includes these tools.
 
 - `ctmux` provides persistent terminal sessions and a workspace for local and saved hosts.
 - `ctl` provides local and SSH-authorized access to terminal sessions and managed tasks.
+- [ctl mobile](apps/mobile/README.md) connects to ctmux over SSH with a Flutter interface and a native wgpu terminal.
 - `ctream` discovers, streams, and controls X11 and Wayland sessions independently of `ctld`.
 - [`vpnd`](vpnd/README.md) runs one userspace VPN profile behind a loopback SOCKS5 proxy.
 

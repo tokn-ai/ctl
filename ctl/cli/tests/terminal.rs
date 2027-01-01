@@ -1,11 +1,7 @@
-#![cfg(all(unix, ctl_repository_tui_tests))]
-
-#[path = "../../../apps/tui/tests/support/daemon.rs"]
-#[allow(dead_code)]
-mod daemon;
+#![cfg(unix)]
 
 use ctmux_proto::TerminalSize;
-use daemon::TestDaemon;
+use ctmuxd::test_fixtures::TestDaemon;
 use serde_json::{Value, json};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -16,7 +12,15 @@ use tokio::time::{sleep, timeout};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const WAIT: Duration = Duration::from_secs(10);
 
-impl TestDaemon {
+trait TerminalCommands {
+  fn ctl(&self, args: &[&str]) -> Command;
+  async fn run(&self, args: &[&str], input: &[u8]) -> Result<Output>;
+  async fn success(&self, args: &[&str], input: &[u8]) -> Result<String>;
+  async fn json(&self, args: &[&str]) -> Result<Value>;
+  async fn wait_for_text(&self, id: &str, expected: &str) -> Result<()>;
+}
+
+impl TerminalCommands for TestDaemon {
   fn ctl(&self, args: &[&str]) -> Command {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ctl"));
     child

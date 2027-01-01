@@ -1,4 +1,4 @@
-use super::Result;
+//! Isolated daemon and PTY fixtures for terminal clients.
 use ctmux_proto::{ClientMessage, CommandSpec, ServerMessage, SplitAxis, TerminalSize, ViewInfo};
 use std::{
   fs::DirBuilder,
@@ -9,6 +9,8 @@ use std::{
   time::Duration,
 };
 use tokio::time::{Instant, sleep, timeout};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -26,20 +28,25 @@ pub struct TestDaemon {
 }
 
 impl TestDaemon {
+  /// # Errors
+  /// Returns a startup error if the runtime, socket or readiness check fails.
   pub async fn start() -> Result<Self> {
-    Self::start_with_config(ctmuxd::DaemonConfig::default()).await
+    Self::start_with_config(crate::DaemonConfig::default()).await
   }
 
   /// Choose a bounded reconnect lifetime for token-expiry and ownership cases.
+  ///
+  /// # Errors
+  /// Returns the same startup errors as [`Self::start`].
   pub async fn start_with_liveness(attachment_liveness_timeout: Duration) -> Result<Self> {
-    Self::start_with_config(ctmuxd::DaemonConfig {
+    Self::start_with_config(crate::DaemonConfig {
       attachment_liveness_timeout,
       ..Default::default()
     })
     .await
   }
 
-  async fn start_with_config(mut config: ctmuxd::DaemonConfig) -> Result<Self> {
+  async fn start_with_config(mut config: crate::DaemonConfig) -> Result<Self> {
     // Keep paths short enough for macOS's Unix-domain socket limit.
     let directory =
       std::env::temp_dir().join(format!("ctui-{}", &uuid::Uuid::new_v4().to_string()[..8]));
@@ -53,7 +60,7 @@ impl TestDaemon {
     config.startup_idle_timeout = Duration::from_secs(60);
     let (sender, completed) = mpsc::channel();
     let task = match thread::Builder::new()
-      .name("tui-fixture-daemon".into())
+      .name("ctmux-fixture-daemon".into())
       .spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
           .enable_all()
@@ -61,7 +68,7 @@ impl TestDaemon {
           .map_err(|error| error.to_string())
           .and_then(|runtime| {
             let result = runtime
-              .block_on(ctmuxd::run(config))
+              .block_on(crate::run(config))
               .map_err(|error| error.to_string());
             runtime.shutdown_timeout(Duration::from_secs(1));
             result
@@ -114,6 +121,8 @@ impl TestDaemon {
     Ok(daemon)
   }
 
+  /// # Errors
+  /// Reports a timeout, IPC failure or malformed response.
   pub async fn request(&self, message: ClientMessage) -> Result<ServerMessage> {
     timeout(REQUEST_TIMEOUT, async {
       // Never fall back to starting the user's installed daemon.
@@ -137,6 +146,8 @@ impl TestDaemon {
     .map_err(Into::into)
   }
 
+  /// # Errors
+  /// Returns an error if the daemon fails to create the session.
   pub async fn create_echo_session(
     &self,
     name: &str,
@@ -157,6 +168,8 @@ impl TestDaemon {
     }
   }
 
+  /// # Errors
+  /// Returns an error if the daemon fails to split the pane.
   pub async fn split_echo(
     &self,
     terminal_id: &str,
@@ -179,6 +192,8 @@ impl TestDaemon {
     }
   }
 
+  /// # Errors
+  /// Reports a failed or timed out daemon shutdown.
   pub async fn shutdown(&mut self) -> Result<()> {
     if self.task.is_none() {
       return Ok(());
@@ -218,7 +233,7 @@ impl Drop for TestDaemon {
       // Drop may run inside a test runtime or after it has stopped. A separate
       // runtime avoids nested block_on and keeps shutdown independent of both.
       let shutdown = thread::Builder::new()
-        .name("tui-fixture-cleanup".into())
+        .name("ctmux-fixture-cleanup".into())
         .spawn(move || {
           let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

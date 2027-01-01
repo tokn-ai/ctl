@@ -18,9 +18,14 @@ pub(super) struct Machine {
 
 impl Machine {
   pub fn validate(&self) -> Result<(), Error> {
-    let name = &self.name;
-    if self.machine_id.is_nil()
-      || name.is_empty()
+    if self.machine_id.is_nil() {
+      return Err(Error::Invalid("Use a nonempty machine ID."));
+    }
+    Self::validate_name(&self.name)
+  }
+
+  pub fn validate_name(name: &str) -> Result<(), Error> {
+    if name.is_empty()
       || name.len() > 64
       || name.trim() != name
       || name.starts_with('-')
@@ -30,7 +35,7 @@ impl Machine {
         .all(|c| c.is_alphanumeric() || "-_. ".contains(c))
     {
       return Err(Error::Invalid(
-        "Use a nonempty machine ID and a short machine name using letters, numbers, spaces, dots, underscores or hyphens.",
+        "Use a short machine name using letters, numbers, spaces, dots, underscores or hyphens.",
       ));
     }
     Ok(())

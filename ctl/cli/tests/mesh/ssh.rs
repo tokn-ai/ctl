@@ -12,6 +12,9 @@ use super::{Profile, success};
 #[path = "managed.rs"]
 mod managed;
 
+#[path = "add.rs"]
+mod add;
+
 impl Profile {
   fn machine(name: &str) -> (Self, String) {
     let profile = Self::new();
@@ -30,11 +33,20 @@ impl Profile {
       export HOME="$REMOTE" CTL_DATA_DIR="$REMOTE/data" CTL_CONFIG_DIR="$REMOTE/data"
       export CTL_HOSTS_PATH="$REMOTE/hosts.json" SHELL=/bin/sh
       cd "$REMOTE"
+      if test -e "$REMOTE/disconnect-after"; then
+        /bin/sh -c "$last"
+        exit 255
+      fi
       exec /bin/sh -c "$last"
     "#,
     )
     .unwrap();
-    shell_command(home.join("tailscale"), r#"cat "$HOME/devices""#).unwrap();
+    shell_command(
+      home.join("tailscale"),
+      r#"echo checked >> "$HOME/discovery-log"
+      cat "$HOME/devices""#,
+    )
+    .unwrap();
     let id = profile.init(name);
     (profile, id)
   }

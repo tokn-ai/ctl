@@ -13,6 +13,70 @@ way to reach the target independently while testing. A router account with
 administrative SSH credentials is privileged even if it only has the `route`
 role in ctl.
 
+## Start with saved SSH hosts
+
+Use this path when you already have [verified, noninteractive SSH
+access](mesh.md#pair-machines) to each account. Both ends need a `ctl`
+that lists `ctl_mesh` 1.0.3 in `ctl --component-info`. On the owner,
+start with a saved host named `prod`.
+
+```sh
+ctl mesh create home
+ctl mesh add prod --role target --tag linux,vultr
+ctl mesh status
+ctl mesh ssh prod
+```
+
+1. **Create** prompts for a new recovery key file. Keep it private and offline.
+   Anyone with it can replace the owner. A fresh profile uses the device name
+   and grants the owner `control,approve` in the first group. Override with
+   `--name` and `--role`. An initialized profile keeps its machine ID and name.
+2. **Add** asks for confirmation and uses the selected saved host's SSH
+   account as the trust anchor. It checks the signed device identity, signs
+   membership, pairs the local route and delivers the view over one SSH login.
+   It leaves SSH login keys alone. A new target takes the saved host's name
+   unless you specify `--name`. An existing name is preserved. The default
+   role is `target`. Use `--fingerprint SHA256:...` to require a separately
+   verified device card as well.
+3. **Status** shows the members visible here, their roles and tags, and the
+   selected route. An SSH greeting counts as `online`. A route that requires
+   authentication to check can show `unknown`, as can static SSH settings on
+   Windows. A missing binding is `unbound`, a broken binding is `stale` and
+   a forbidden gateway is `blocked`. A local machine that received its
+   removal is `removed`. Use `--no-probe` for a local-only report and
+   `--json` for scripts. Delivery tracks signed acknowledgements separately.
+
+For a script on a fresh profile, supply a new recovery file and confirm each
+intended SSH account explicitly. This example uses three saved hosts.
+
+```sh
+ctl mesh create home --name desktop --recovery-key /private/offline/home.key
+ctl mesh add prod --role target --tag linux,vultr --yes
+ctl mesh add gateway --role route,approve --yes
+ctl mesh add nas --route LAN --route Tailnet --route Gateway --yes
+ctl mesh sync --push
+ctl mesh status --no-probe
+```
+
+Here `gateway` and `nas` are additional saved hosts. Configure the three
+methods on `nas` locally before adding it. The last one can use the paired
+`gateway` as a hop. Address choices, Tailscale bindings and SSH credentials
+stay local. Other controllers need their own saved routes and SSH access.
+
+**After adding more machines**, run `ctl mesh sync --push` to update earlier
+paired group members before using them. Each membership change signs a new
+revision. The owner or a replica can send that revision to all paired
+members whose receipt is missing. Unpaired members need a manual handoff.
+Failed deliveries stay unconfirmed. Repeat the push to retry them. If a
+first enrollment was interrupted, repeat the same `mesh add` command to
+finish it. An identical add keeps the original membership revision.
+
+**Existing accounts.** A named create requires `--replace-unsigned` to
+discard an unsigned directory with peers. Remote enrollment refuses disabled
+profiles, unsigned directories with peers or pending requests, and accounts
+owned by a different mesh authority. For those unsigned directories, review
+existing grants before using [manual enrollment](#manual-enrollment).
+
 ## Choose roles
 
 A machine can belong to multiple groups. Select all needed roles in one
@@ -29,17 +93,22 @@ without having login or SSH approval rights.
 
 Each device also sees itself and the owner. A controller can also be a
 target with `--role control,target`. Roles combine within one group only.
-Use `--group NAME` on pair, sync, ssh, route, request and revoke when multiple
-groups exist. Tags such as `--tag linux,vultr` describe machines and confer
-no permissions. A group name or tag starts with an ASCII letter or digit and
-can include dots, hyphens and underscores, up to 32 characters.
+Use `--group NAME` on add, pair, sync, ssh, route, request and revoke when
+multiple groups exist. A unique signed name can stand in for a machine ID.
+Use the ID to disambiguate duplicates. Tags such as `--tag linux,vultr`
+describe machines and confer no permissions. A group name or tag starts with
+an ASCII letter or digit and can include dots, hyphens and underscores, up to
+32 characters.
 
-## Create and enroll
+## Manual enrollment
 
 Use one ctl profile per account on each machine. The examples assume a
 MacBook owning a group, a laptop controlling it and a Unix server accepting
-connections. All participants need `ctl_mesh` 1.0.2. Confirm with
-`ctl --component-info`.
+connections. Use this workflow if SSH access is missing or a device supports
+only the original signed exchange. All participants need support for
+`ctl_mesh` 1.0.2. Confirm with `ctl --component-info`. When running a CLI that
+supports only 1.0.2, use machine IDs for `--expect` and `--from`, and push to
+one named machine at a time.
 
 **Existing profiles.** `mesh init` by itself keeps the original
 [unsigned mode](mesh.md). Creating or joining replaces its peer directory,
@@ -109,7 +178,7 @@ exchange. After creating a local saved host named `prod-access`, a controller
 with existing SSH access can run the following.
 
 ```sh
-ctl mesh pair prod-access --expect "$PROD_ID" --group work
+ctl mesh pair prod-access --expect prod --group work
 ctl mesh route prod --group work
 ctl mesh ssh prod --group work
 ```
@@ -143,7 +212,7 @@ ctl mesh approve prod request.json --fingerprint "$KEY_PIN" --hours 8
 
 Alternatively send the request directly with `--via APPROVER` instead of
 redirecting it. The approver must be paired and have the `approve` role.
-Review with `ctl mesh requests` and use `--from "$LAPTOP_ID"` in place of
+Review with `ctl mesh requests` and use `--from laptop` in place of
 `request.json`. A pending request is valid only for its signed group revision.
 
 The Unix target must use `~/.ssh/authorized_keys` and support the OpenSSH
@@ -186,24 +255,27 @@ pull from the owner or a replica with `ctl mesh sync macbook --group work`.
 To push directly to a paired target from the owner or a replica, run
 `ctl mesh sync prod --group work --push`.
 
-For example, on the owner, remove a lost laptop and update the target.
+For example, on the owner, remove a lost laptop and update paired members.
 
 ```sh
-ctl mesh remove work "$LAPTOP_ID"
-ctl mesh sync prod --group work --push
-ctl mesh groups
+ctl mesh remove laptop --group work
+ctl mesh sync --group work --push
+ctl mesh status --group work
 ```
 
+You can omit `--group work` for a single group. The original
+`ctl mesh remove work "$LAPTOP_ID"` form still works.
 Send the revision to **every** target, approver and replica. For a removed
 member, export by ID to deliver its empty view if reachable. Removal applies
 to one group. Check other groups separately. A target that skips the removal
 and later receives a re-admission still withdraws the previous grants.
 
-`confirmed` means this profile received a signed acknowledgement of its push
-for that revision. `unconfirmed` includes offline imports and updates sent by
-another replica. The display tracks delivery, not live SSH sessions. Receiving
-a revision removes matching managed keys whose controller, target or approver
-membership changed. If a tagged entry was edited, inspect it locally and
+`confirmed` means this profile received a signed acknowledgement during
+enrollment or a push for that revision. `unconfirmed` includes offline imports
+and updates sent by another replica. Existing SSH sessions are independent
+of delivery. Receiving a revision removes matching managed keys whose
+controller, target or approver membership changed. If a tagged entry was
+edited, inspect it locally and
 retry the update. Removing the mesh marker makes a key unmanaged. Check
 such entries manually. To withdraw one key without removing a member, an approver
 can run `ctl mesh revoke prod "$LAPTOP_ID" --group work --fingerprint "$KEY_PIN"`.

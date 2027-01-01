@@ -1,10 +1,12 @@
 //! Experimental, opt-in machine directory. All routine ctl commands keep
 //! using their normal saved hosts and credential stores.
 
+mod admission;
 mod certificates;
 mod directory;
 mod enrollment;
 mod identity;
+mod invite;
 mod keys;
 mod policy;
 mod routes;
@@ -27,8 +29,9 @@ use keys::Request;
 const VERSION: ProtocolVersion = ProtocolVersion::new(1, 0, 1);
 const MANAGED: ProtocolVersion = ProtocolVersion::new(1, 0, 2);
 const SETUP: ProtocolVersion = ProtocolVersion::new(1, 0, 3);
+const INVITE: ProtocolVersion = ProtocolVersion::new(1, 0, 4);
 pub(super) const CONTRACT: ProtocolContract =
-  ProtocolContract::new("ctl_mesh", 3, SETUP, &[SETUP, MANAGED, VERSION]);
+  ProtocolContract::new("ctl_mesh", 4, INVITE, &[INVITE, SETUP, MANAGED, VERSION]);
 
 #[derive(Debug, clap::Subcommand)]
 pub(super) enum Command {
@@ -39,6 +42,10 @@ pub(super) enum Command {
   Create(setup::Create),
   /// Enroll and pair a saved host using existing verified SSH access (owner only).
   Add(setup::Add),
+  /// Invite one machine over a temporary direct connection (owner only).
+  Invite(invite::Invite),
+  /// Join a signed mesh using a one-time invitation, without SSH access.
+  Join(invite::Join),
   /// Show visible machines, group roles, SSH routes and delivery status.
   Status(status::Options),
   /// Enable mesh for this profile and print its stable machine ID.
@@ -176,6 +183,7 @@ pub(super) async fn run(command: Command) -> Result<i32, Error> {
   match command {
     Command::Init { name } => println!("{}", store::init(name)?.local.machine_id),
     Command::Create(args) => setup::create(args)?,
+    Command::Join(args) => invite::join(args).await?,
     Command::Bootstrap(args) => transport::bootstrap(args).await?,
     Command::Peer(selection) => transport::serve(selection).await?,
     Command::Enter(selection) => return transport::enter(selection).await,
@@ -275,10 +283,17 @@ async fn push_pending(state: &State, group: Option<&str>) -> Result<(), Error> {
     }
     let peer = state.peer(&id.to_string())?;
     let Some(binding) = &peer.binding else {
-      eprintln!(
-        "{} is unpaired. Deliver its view manually.",
-        peer.machine.name
-      );
+      if trust.owner() {
+        eprintln!(
+          "{} is unpaired. Use a fresh invitation or a signed export.",
+          peer.machine.name
+        );
+      } else {
+        eprintln!(
+          "{} is unpaired. Deliver its signed export manually.",
+          peer.machine.name
+        );
+      }
       continue;
     };
     // Do not continue sending a superseded policy if another command edited it.
@@ -359,10 +374,12 @@ async fn run_enabled(command: Command, state: State) -> Result<i32, Error> {
   match command {
     Command::Init { .. }
     | Command::Create(_)
+    | Command::Join(_)
     | Command::Bootstrap(_)
     | Command::Peer(_)
     | Command::Enter(_) => unreachable!(),
     Command::Add(args) => setup::add(&state, args).await?,
+    Command::Invite(args) => invite::invite(&state, args).await?,
     Command::Status(args) => status::show(state, args).await?,
     Command::Disable => {
       next.enabled = false;

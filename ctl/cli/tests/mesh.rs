@@ -16,6 +16,9 @@ mod policy;
 #[path = "mesh/setup.rs"]
 mod setup;
 
+#[path = "mesh/invite.rs"]
+mod invite;
+
 struct Profile(PathBuf);
 
 impl Profile {

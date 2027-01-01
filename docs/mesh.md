@@ -14,7 +14,9 @@ behavior.
 For controller-only and target-only devices, see [signed mesh groups](mesh-groups.md).
 With existing SSH access, `ctl mesh create home` and `ctl mesh add HOST`
 can set up both ends without an intermediate unsigned directory.
-That mode adds verified device identities, scoped sync, recovery and expiring
+The owner can also [invite a machine without SSH](mesh-groups.md#invite-a-machine-without-ssh).
+Only `ctl mesh invite` starts a temporary TCP listener for a single enrollment.
+Signed groups add verified device identities, scoped sync, recovery and expiring
 SSH authorization. The rest of this page describes the original unsigned
 directory mode, which remains available until you create or join a signed mesh.
 

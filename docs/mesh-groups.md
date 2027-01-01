@@ -2,8 +2,9 @@
 
 Use signed groups when some machines should accept connections while others
 initiate them. An owner signs changes to each group. Other devices can verify
-and deliver those changes without the owner online. This CLI experiment opens
-no listener and syncs only on request.
+and deliver those changes without the owner online. This CLI experiment
+syncs on request. Only `ctl mesh invite` listens for an incoming connection,
+while that command is running.
 
 **Security boundary.** Group policy governs the signed `ctl mesh` commands.
 OpenSSH still authenticates the account. Anyone with an unrestricted shell on
@@ -67,7 +68,8 @@ stay local. Other controllers need their own saved routes and SSH access.
 **After adding more machines**, run `ctl mesh sync --push` to update earlier
 paired group members before using them. Each membership change signs a new
 revision. The owner or a replica can send that revision to all paired
-members whose receipt is missing. Unpaired members need a manual handoff.
+members whose receipt is missing. For unpaired members use a
+[fresh invitation](#invite-a-machine-without-ssh) or a signed export.
 Failed deliveries stay unconfirmed. Repeat the push to retry them. If a
 first enrollment was interrupted, repeat the same `mesh add` command to
 finish it. An identical add keeps the original membership revision.
@@ -77,6 +79,65 @@ discard an unsigned directory with peers. Remote enrollment refuses disabled
 profiles, unsigned directories with peers or pending requests, and accounts
 owned by a different mesh authority. For those unsigned directories, review
 existing grants before using [manual enrollment](#manual-enrollment).
+
+## Invite a machine without SSH
+
+Use this path to enroll a laptop that cannot log in to any targets yet.
+Both machines need `ctl_mesh` 1.0.4 in `ctl --component-info` and a direct
+TCP path from the laptop to the owner. Only the two `ctl` processes take
+part. There is no discovery service, relay or background listener.
+
+On the owner, create a group first with `ctl mesh create home` if needed.
+Then run the following and choose a local IP the laptop can reach.
+
+```sh
+ctl mesh invite --role control
+```
+
+On the laptop, run the next command. Paste the **private invitation line**
+at the hidden prompt. Keep it out of shell history, logs and screenshots.
+
+```sh
+ctl mesh join --name laptop
+```
+
+1. On the laptop, check the owner, group, roles and tags. Compare the mesh
+   fingerprint with the one on the owner's terminal before accepting.
+2. On the owner, compare the device fingerprint with the one on the laptop
+   and confirm the new membership. Pressing Enter alone declines either prompt.
+3. Run `ctl mesh status` on both machines. The owner records delivery as
+   `confirmed` once the laptop signs a receipt. An `unbound` device has no
+   local SSH route. Joining shares the signed group view and leaves SSH login
+   keys, saved routes and VPN identities on their original machines.
+
+Run `ctl mesh sync --push` on the owner to update previously paired targets.
+For SSH access, [pair a saved host or request a public key grant](#pair-and-connect).
+To refresh an unpaired laptop, invite it again with the same roles, tags
+and machine name, or deliver a [signed export](#manual-enrollment).
+
+**Other ways to enter the invitation.** Add `--qr` to display the same
+line as a QR code. Use a trusted local reader to scan it as text. To type
+only the 12 digits, run the displayed `ctl mesh join --at IP:PORT` command
+on the laptop. Hyphens in the code are optional. A fresh profile defaults
+to its device name or `device`. An initialized profile keeps its ID and name.
+
+**Limits and retries.** The default role is `target`. Use `--group NAME`
+to choose among several groups. The owner can set `--bind IP` and `--port PORT`
+to select a reachable address and port. The default port is chosen by the OS.
+Loopback works only on the same computer or through a tunnel. The default
+lifetime is five minutes including both approvals. Set `--ttl` to 1–600 seconds.
+The listener closes after the first authenticated connection or three failed
+attempts. A decline or timeout needs a fresh code. If the owner already saved
+membership, repeat with the same device, name, roles and tags to finish
+delivery without signing another revision.
+
+**Automation.** Without a terminal use `invite --bind IP --yes` and
+`join --code-stdin --yes`. Transfer the invitation line from standard output
+through a private channel. Avoid `--qr` when standard error is logged.
+On the owner, `--yes` admits the first authenticated code holder. On the
+laptop, it accepts the inviting owner and the proposed roles. To pin the
+identities independently, use `invite --fingerprint SHA256:...` for a known
+device card and `join --trust SHA256:...` for the verified mesh fingerprint.
 
 ## Choose roles
 
@@ -94,7 +155,7 @@ without having login or SSH approval rights.
 
 Each device also sees itself and the owner. A controller can also be a
 target with `--role control,target`. Roles combine within one group only.
-Use `--group NAME` on add, pair, sync, ssh, route, request and revoke when
+Use `--group NAME` on add, invite, pair, sync, ssh, route, request and revoke when
 multiple groups exist. A unique signed name can stand in for a machine ID.
 Use the ID to disambiguate duplicates. Tags such as `--tag linux,vultr`
 describe machines and confer no permissions. A group name or tag starts with
@@ -105,8 +166,8 @@ an ASCII letter or digit and can include dots, hyphens and underscores, up to
 
 Use one ctl profile per account on each machine. The examples assume a
 MacBook owning a group, a laptop controlling it and a Unix server accepting
-connections. Use this workflow if SSH access is missing or a device supports
-only the original signed exchange. All participants need support for
+connections. Use this workflow when a direct invitation is impractical or
+a device supports only the original signed exchange. All participants need support for
 `ctl_mesh` 1.0.2. Confirm with `ctl --component-info`. When running a CLI that
 supports only 1.0.2, use machine IDs for `--expect` and `--from`, and push to
 one named machine at a time.

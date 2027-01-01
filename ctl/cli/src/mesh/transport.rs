@@ -1,5 +1,5 @@
-//! A single request over an existing, user-configured SSH route. There is
-//! no mesh listener, relay daemon, remote shell input or automatic retry.
+//! A single request over an existing, user-configured SSH route. This
+//! transport has no listener, relay daemon, remote shell input or automatic retry.
 
 use std::io::{self, IsTerminal as _};
 use std::process::{Command, Stdio};

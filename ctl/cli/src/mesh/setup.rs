@@ -1,4 +1,4 @@
-//! Guided setup is deliberately limited to the owner's existing SSH access.
+//! Guided setup for signed groups and enrollment through saved SSH accounts.
 //! Names and routing preferences stay off the remote command line.
 use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
@@ -37,31 +37,58 @@ pub(crate) struct Add {
   /// Name for a new remote profile, defaulting to the saved host name.
   #[arg(long)]
   pub name: Option<String>,
+  #[command(flatten)]
+  pub(super) membership: Membership,
+  /// Saved methods in fallback order. Defaults to the preferred method on first use.
+  #[arg(long = "route", value_name = "METHOD")]
+  routes: Vec<String>,
+  /// Confirm enrollment of this trusted SSH account without a prompt.
+  #[arg(long)]
+  yes: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(super) struct Membership {
   /// Select a group if this profile has more than one.
   #[arg(long)]
-  group: Option<String>,
+  pub group: Option<String>,
   /// Comma-separated roles for the new member.
   #[arg(long = "role", value_delimiter = ',', default_value = "target")]
   pub roles: Vec<Role>,
   /// Descriptive labels that grant no permissions.
   #[arg(long = "tag", value_delimiter = ',')]
   pub tags: Vec<String>,
-  /// Saved methods in fallback order. Defaults to the preferred method on first use.
-  #[arg(long = "route", value_name = "METHOD")]
-  routes: Vec<String>,
   /// Also require this independently verified public device fingerprint.
   #[arg(long, value_name = "SHA256:...")]
   pub fingerprint: Option<String>,
-  /// Confirm enrollment of this trusted SSH account without a prompt.
-  #[arg(long)]
-  yes: bool,
 }
 
-fn interactive() -> bool {
+impl Membership {
+  pub fn group<'a>(&self, state: &'a State) -> Result<policy::Session<'a>, Error> {
+    if !state.trust()?.owner() {
+      return Err(Error::Permission);
+    }
+    if self.tags.len() > 8 || !self.tags.iter().all(|tag| policy::label(tag)) {
+      return Err(Error::Invalid("Supply at most eight short tags."));
+    }
+    state
+      .session(self.group.as_deref())?
+      .ok_or(Error::Unmanaged)
+  }
+}
+
+pub(super) fn automatic_name(fallback: &str) -> String {
+  ctl_core::presence::local_identity("ctl", env!("CARGO_PKG_VERSION"))
+    .device_name
+    .filter(|name| Machine::validate_name(name).is_ok())
+    .unwrap_or_else(|| fallback.to_owned())
+}
+
+pub(super) fn interactive() -> bool {
   io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
-fn prompt<T>(result: io::Result<T>) -> Result<T, Error> {
+pub(super) fn prompt<T>(result: io::Result<T>) -> Result<T, Error> {
   match result {
     Err(error) if error.kind() == io::ErrorKind::Interrupted => {
       Err(Error::Invalid("Cancelled. No changes made."))
@@ -126,12 +153,7 @@ fn initial_state(previous: Option<&State>, args: &Create) -> Result<State, Error
   }
   // OS device labels can contain punctuation, exceed 64 bytes or look like
   // UUID selectors. Only fall back for a name we picked automatically.
-  let name = args.name.clone().unwrap_or_else(|| {
-    ctl_core::presence::local_identity("ctl", env!("CARGO_PKG_VERSION"))
-      .device_name
-      .filter(|name| Machine::validate_name(name).is_ok())
-      .unwrap_or_else(|| "owner".into())
-  });
+  let name = args.name.clone().unwrap_or_else(|| automatic_name("owner"));
   let state = State::new(name);
   state.validate()?;
   Ok(state)
@@ -175,6 +197,7 @@ pub(super) fn create(args: Create) -> Result<(), Error> {
       table::text(&path.display().to_string())
     );
     println!("Add a saved SSH host with ctl mesh add HOST --role target.");
+    println!("To enroll a controller without SSH, run ctl mesh invite --role control.");
     Ok(())
   } else {
     policy::run(&next, policy::Command::Groups { json: false })
@@ -182,15 +205,7 @@ pub(super) fn create(args: Create) -> Result<(), Error> {
 }
 
 pub(super) async fn add(state: &State, args: Add) -> Result<(), Error> {
-  if !state.trust()?.owner() {
-    return Err(Error::Permission);
-  }
-  let session = state
-    .session(args.group.as_deref())?
-    .ok_or(Error::Unmanaged)?;
-  if args.tags.len() > 8 || !args.tags.iter().all(|tag| policy::label(tag)) {
-    return Err(Error::Invalid("Supply at most eight short tags."));
-  }
+  let session = args.membership.group(state)?;
   if !args.yes && !interactive() {
     return Err(Error::Invalid(
       "Confirm enrollment in a terminal or pass --yes for a trusted saved SSH account.",
@@ -216,7 +231,7 @@ pub(super) async fn add(state: &State, args: Add) -> Result<(), Error> {
   Machine::validate_name(name)
     .map_err(|_| Error::Invalid("Choose a short mesh machine name with --name."))?;
   if !args.yes {
-    let roles = policy::role_names(&args.roles).join(",");
+    let roles = policy::role_names(&args.membership.roles).join(",");
     let question = format!(
       "Enroll saved host {} via {} in {} with roles {roles}?",
       table::text(&route.host_name),
@@ -236,14 +251,28 @@ pub(super) async fn add(state: &State, args: Add) -> Result<(), Error> {
     device.name,
     table::text(&route.method_name)
   );
-  let trust = saved.trust()?;
-  let view = trust.group(group)?;
-  if saved.peers.iter().any(|p| {
-    p.binding.is_some()
-      && view.find(p.machine.machine_id).is_some()
-      && !trust.is_confirmed(group, p.machine.machine_id)
-  }) {
-    println!("Update the other paired members with ctl mesh sync --push --group {group}.");
+  for hint in delivery_hints(&saved, group)? {
+    println!("{hint}");
   }
   Ok(())
+}
+
+pub(super) fn delivery_hints(saved: &State, group: &str) -> Result<Vec<String>, Error> {
+  let trust = saved.trust()?;
+  let view = trust.group(group)?;
+  let mut pending = saved.peers.iter().filter(|p| {
+    view.find(p.machine.machine_id).is_some() && !trust.is_confirmed(group, p.machine.machine_id)
+  });
+  let mut hints = Vec::new();
+  if pending.clone().any(|p| p.binding.is_some()) {
+    hints.push(format!(
+      "Update the other paired members with ctl mesh sync --push --group {group}."
+    ));
+  }
+  if pending.any(|p| p.binding.is_none()) {
+    hints.push(format!(
+      "Other unpaired members of {group} need a fresh invitation or a signed export."
+    ));
+  }
+  Ok(hints)
 }

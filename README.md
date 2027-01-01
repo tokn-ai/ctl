@@ -971,9 +971,14 @@ ctl mesh status
 ctl mesh ssh prod
 ```
 
+To [invite a laptop without SSH](docs/mesh-groups.md#invite-a-machine-without-ssh),
+run `ctl mesh invite --role control` on the owner and `ctl mesh join --name laptop`
+on the laptop. Paste the private invitation and compare fingerprints on both
+machines. Joining adds the laptop to the group. SSH access is a separate step.
+
 Group roles separate controllers, targets, replicas, routers and SSH approvers.
 SSH private keys, addresses, routes and Tailscale identities stay local.
-Use `ctl mesh sync --push` after adding more hosts to update earlier members.
+Use `ctl mesh sync --push` after adding more hosts to update paired members.
 The original [unsigned directory](docs/mesh.md) remains available.
 
 ### Local diagnostics and audit

@@ -38,7 +38,7 @@ use tokio::{sync::mpsc, time::Instant};
 enum Overlay {
   None,
   Help(Box<Guide>),
-  PaneList,
+  PaneList(Box<pane_list::PaneList>),
   Sessions(Box<sessions::Picker>),
   SessionName(Box<sessions::NameEntry>),
   KillSession {
@@ -454,10 +454,7 @@ impl<'a> App<'a> {
           .as_ref()
           .is_some_and(|view| view.panes.iter().any(|pane| pane.terminal_id == session))
       {
-        if session != self.focused {
-          self.unzoom().await?;
-        }
-        self.focus_pane(session.into());
+        self.select_pane(session.into()).await?;
       }
       self.overlay = Overlay::None;
       return Ok(());
@@ -614,7 +611,7 @@ impl<'a> App<'a> {
   pub async fn run(&mut self, mut events: mpsc::Receiver<io::Result<Event>>) -> Result<()> {
     self.runtime = true;
     self.renderer.invalidate();
-    self.overlay.invalidate_sessions();
+    self.overlay.invalidate_picker();
     // Keep event-loop state out of the futures owned by CLI callers.
     let result = Box::pin(self.run_loop(&mut events)).await;
     self.runtime = false;
@@ -762,7 +759,7 @@ impl<'a> App<'a> {
 
   async fn adopt_snapshot(&mut self, snapshot: Snapshot) -> Result<()> {
     self.sessions = snapshot.sessions;
-    self.overlay.invalidate_sessions();
+    self.overlay.invalidate_picker();
     self.retain_navigation();
     if let Some(view) = snapshot.view {
       // A sibling can publish a newer topology/zoom while GetView is pending.
@@ -899,6 +896,7 @@ impl<'a> App<'a> {
     {
       return Ok(());
     }
+    self.overlay.invalidate_picker();
     if current.zoomed_terminal_id != view.zoomed_terminal_id {
       self.release_mouse().await?;
     }
@@ -966,7 +964,7 @@ impl<'a> App<'a> {
   }
 
   fn notice(&mut self, message: String) {
-    self.overlay.invalidate_sessions();
+    self.overlay.invalidate_picker();
     self.message = message;
     self.message_until = Instant::now() + Duration::from_secs(6);
     self.notice_kind = NoticeKind::Action;
@@ -1005,9 +1003,15 @@ impl<'a> App<'a> {
 
   async fn event(&mut self, event: Event) -> Result<bool> {
     self.expire_pane_labels();
-    self.overlay.invalidate_sessions();
+    self.overlay.invalidate_picker();
     if self.action_menu.is_some() && !matches!(event, Event::Resize(..)) {
       return self.action_event(&event).await;
+    }
+    if matches!(self.overlay, Overlay::PaneList(_))
+      && !matches!(event, Event::Resize(..) | Event::Key(_))
+    {
+      self.pane_list_event(&event).await?;
+      return Ok(false);
     }
     if let Overlay::Help(guide) = &mut self.overlay
       && !matches!(event, Event::Key(_))
@@ -1730,7 +1734,6 @@ impl<'a> App<'a> {
     match command {
       PromptCommand::Action(action) => return self.execute(action).await,
       PromptCommand::SelectPane(number) => self.select_pane_number(number).await?,
-      PromptCommand::ListPanes => self.overlay = Overlay::PaneList,
       PromptCommand::Pane(edit) if !self.read_only => self.edit_pane(edit).await?,
       PromptCommand::NewSession(name) if !self.read_only => self.create_named(name).await?,
       PromptCommand::RenameSession { target, name } if !self.read_only => {
@@ -1848,6 +1851,7 @@ impl<'a> App<'a> {
       Action::LastPane => self.last_pane().await?,
       Action::LastSession => self.last_session().await?,
       Action::DisplayPanes => self.display_panes().await?,
+      Action::Panes => self.open_pane_list().await?,
       Action::ToggleZoom => {
         let target = self.view.as_ref().and_then(|view| {
           view
@@ -2203,7 +2207,7 @@ impl<'a> App<'a> {
           self.overlay = Overlay::None;
         }
       }
-      Overlay::PaneList => self.overlay = Overlay::None,
+      Overlay::PaneList(_) => self.pane_list_event(&Event::Key(key)).await?,
       Overlay::None => {}
     }
     Ok(false)
@@ -2211,6 +2215,7 @@ impl<'a> App<'a> {
 
   fn frame(&mut self) -> Frame {
     let mut frame = self.content_frame();
+    self.draw_pane_list(&mut frame);
     self.draw_session_dialog(&mut frame);
     if let Some(actions) = &self.action_menu {
       actions.menu.draw(&mut frame, self.size);
@@ -2251,11 +2256,16 @@ impl<'a> App<'a> {
         frame.canvas(view, &self.panes, &self.copies, &self.focused);
       }
       if view.panes.is_empty() {
+        let restore = if self.read_only {
+          ""
+        } else {
+          " · :dock-pane to restore"
+        };
         frame.text(
           0,
           0,
           &format!(
-            "{} detached · {} :dock-pane to restore · :list-panes for IDs",
+            "{} detached · {} P to browse panes{restore}",
             view.layout.detached().len(),
             self.prefix.label
           ),
@@ -2308,7 +2318,7 @@ impl<'a> App<'a> {
     {
       return Ok(());
     }
-    if !self.overlay.session_draw_due() {
+    if !self.overlay.picker_draw_due() {
       return Ok(());
     }
     let frame = self.frame();
@@ -2544,7 +2554,6 @@ impl<'a> App<'a> {
 
   fn overlay_lines(&self) -> Vec<String> {
     match &self.overlay {
-      Overlay::PaneList => self.pane_list(),
       Overlay::Archives(index) => {
         let mut lines =
           vec!["Archived sessions (read only) — arrows choose, Enter opens, Esc closes".into()];
@@ -2593,6 +2602,7 @@ impl<'a> App<'a> {
         lines
       }
       Overlay::None
+      | Overlay::PaneList(_)
       | Overlay::Help(_)
       | Overlay::Sessions(_)
       | Overlay::SessionName(_)
@@ -2659,6 +2669,12 @@ mod navigation;
 
 #[path = "migration.rs"]
 mod migration;
+
+#[path = "picker.rs"]
+mod picker;
+
+#[path = "pane_list.rs"]
+mod pane_list;
 
 #[path = "sessions.rs"]
 mod sessions;

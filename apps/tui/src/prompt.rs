@@ -367,7 +367,6 @@ pub(crate) enum Command {
   },
   KillSession(Option<String>),
   SelectPane(usize),
-  ListPanes,
   Pane(PaneCommand),
   BreakPane {
     name: Option<String>,
@@ -426,7 +425,6 @@ fn pane_command(name: &str, args: &[String]) -> Result<Command, String> {
     ("detach-pane", []) => PaneCommand::Detach,
     ("close-pane", []) => PaneCommand::Close,
     ("undo-close", []) => PaneCommand::Undo,
-    ("list-panes", []) => return Ok(Command::ListPanes),
     ("float-pane", _) => return Err(usage("float-pane [LEFT TOP WIDTH HEIGHT]")),
     ("move-pane", _) => return Err(usage("move-pane -L|-R|-U|-D PANE")),
     ("dock-pane", _) => return Err(usage("dock-pane [PANE]")),
@@ -457,8 +455,9 @@ pub(crate) fn parse(text: &str) -> Result<Command, String> {
       ["-h"] => Ok(Command::Action(Action::Split(SplitAxis::Horizontal))),
       _ => Err(usage("split-window [-h|-v]")),
     },
-    "move-pane" | "float-pane" | "dock-pane" | "detach-pane" | "close-pane" | "undo-close"
-    | "list-panes" => pane_command(name, args),
+    "move-pane" | "float-pane" | "dock-pane" | "detach-pane" | "close-pane" | "undo-close" => {
+      pane_command(name, args)
+    }
     "select-pane" => select_pane_command(args),
     "resize-pane" => resize_command(args),
     "swap-pane" => swap_command(args),
@@ -667,6 +666,7 @@ fn no_argument_command(name: &str, args: &[String]) -> Result<Command, String> {
   }
   let action = match name {
     "list-sessions" => Action::Sessions,
+    "list-panes" => Action::Panes,
     "last-pane" => Action::LastPane,
     "display-panes" => Action::DisplayPanes,
     "kill-pane" => Action::KillPane,
@@ -921,6 +921,8 @@ mod tests {
 
   #[test]
   fn navigation_commands_share_actions_and_use_one_based_pane_numbers() {
+    assert_eq!(parse("list-panes"), Ok(Command::Action(Action::Panes)));
+    assert!(parse("list-panes 1").is_err());
     for command in ["last-pane", "lastp", "select-pane -l", "selectp -l"] {
       assert_eq!(parse(command), Ok(Command::Action(Action::LastPane)));
     }

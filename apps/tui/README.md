@@ -118,10 +118,10 @@ with `ctmux workspace` or `ctl workspace` to choose another prefix.
 
 ## Actions
 
-Press **Space** on a workspace or session manager row. In a terminal,
+Press **Space** on a workspace, session manager or pane switcher row. In a terminal,
 press **Ctrl+B** then **Space**. A plain space still goes to the shell.
 While editing a search, spaces are part of the query. In the session
-manager, press **Tab** to keep your matches and enable row actions.
+manager and pane switcher, press **Tab** to keep your matches and enable row actions.
 
 To rename, type `rename` in the menu and press **Enter**. Edit the existing
 name or press **Ctrl+U** to clear it, type the new name and press **Enter**.
@@ -174,6 +174,7 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `o` | Cycle to the next pane |
 | `;` | Return to the last focused pane; repeat to toggle |
 | `q` | Show pane numbers for one second; `1`–`9` selects a pane |
+| `P` | Open the [pane switcher](#pane-switcher) for this session |
 | `{` / `}` | Swap the focused pane with the previous / next pane, wrapping |
 | `!` | Move the focused pane into a new flat session and follow it |
 | `z` | Zoom/unzoom the focused pane; requires the view resize lease |
@@ -199,7 +200,7 @@ Use `c`, `n`, `p`, and `l` to create or switch sessions directly. Uppercase
 
 Pane numbers start at **1**, matching the status row. While numbers are shown,
 digits select a pane and any other key or paste dismisses the overlay locally.
-Use `select-pane -t NUMBER` in the command prompt for panes above 9. Numbers do
+Use the pane switcher or `select-pane -t NUMBER` for panes above 9. Numbers do
 not resize PTYs or change history; ordinary geometry refreshes preserve the
 displayed mapping, while changed membership, order, or zoom visibility cancels it.
 Returning to a pane preserves its frozen copy selection. Returning to a session
@@ -216,6 +217,36 @@ Commands such as detach and split always require a fresh prefix. Ctrl, Alt,
 and Shift remain part of the binding: Ctrl/Alt arrows resize, while Shift arrows
 have no prefix binding. Outside a prefix or repeat window, modified arrows go
 to the active PTY.
+
+## Pane switcher
+
+Press **Ctrl+B** then uppercase **P**, choose **Browse panes** in Actions,
+or run `list-panes` in the command prompt. The list stays open until you
+choose a pane or dismiss it. Lowercase **p** still goes to the previous
+session.
+
+Use **↑** and **↓**, **Page Up** and **Page Down**, **Home** and **End**,
+the mouse wheel or a click to move the highlight. **\*** marks the focused
+pane. **Enter** focuses the highlighted pane and **Ctrl+B ;** takes you back.
+Switching away from a zoomed pane clears shared zoom and requires resize
+ownership. Browsing leaves zoom, focus and copy selections intact.
+
+- Press **/** to search by name, terminal ID, layout, displayed folder or
+  activity. For example, `backend auth` finds a pane in a backend folder
+  waiting for authentication. Use `#12` to find pane 12. Matches ignore case.
+- Press **Enter** from search to switch, or **Tab** to keep the results
+  and use **Space** for actions. **Esc** clears the search and restores
+  your previous selection. **Esc** again closes the switcher.
+- Choose **Space** then **View pane details** to see the full terminal ID,
+  size and available folder and activity details. The list uses the current
+  view and cached shell reports. It opens no extra connections.
+- **Enter** on a detached pane opens its actions. Choose **Dock pane for
+  everyone** to put it back in the shared grid. The same action is available
+  with **Space** on a floating pane. Read-only clients can inspect panes
+  and switch focus but cannot dock them.
+
+The highlight follows the terminal ID through layout changes. If the pane
+disappears, use the arrows to choose another before pressing **Enter**.
 
 ## Session manager
 
@@ -283,7 +314,7 @@ The first command set uses familiar tmux names and aliases:
 | `resize-pane` / `resizep -L\|-R\|-U\|-D [N]` | Move the adjacent divider by `N` cells, default 1 |
 | `resize-pane -Z` | Toggle shared pane zoom |
 | `swap-pane` / `swapp -U\|-D [-d]` | Swap with the previous / next pane; `-d` keeps focus in the original slot |
-| `list-panes` | Show numbered terminal IDs, including floating and detached members |
+| `list-panes` | Open the [pane switcher](#pane-switcher), including floating and detached panes |
 | `move-pane -L\|-R\|-U\|-D PANE` | Place the focused pane left, right, above or below a tiled pane in this session or `SESSION:PANE` |
 | `float-pane [LEFT TOP WIDTH HEIGHT]` | Float and raise the pane at whole canvas percentages |
 | `detach-pane` | Hide the focused pane for all clients while its process runs |
@@ -550,8 +581,8 @@ confirmation.
 Connected source observers remove a moved pane without treating it as an exit;
 actual exited panes still retain their final output until dismissed.
 
-With ctmux 1.5.32, press **Ctrl+B :** and enter `list-panes` for one-based
-member numbers and terminal IDs. `move-pane -D logs:1` moves the focused
+Press **Ctrl+B P** for one-based member numbers and terminal IDs.
+With ctmux 1.5.32, `move-pane -D logs:1` moves the focused
 terminal below the first tiled member of `logs` and follows it. Omit `logs:`
 to move inside the current view. A different client's resize lease on
 either view blocks the move.

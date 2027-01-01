@@ -136,28 +136,28 @@ async fn search_keeps_editing_local_and_escape_restores_the_previous_page() {
 #[tokio::test(start_paused = true)]
 async fn idle_frames_wait_for_the_clock_but_input_and_new_snapshots_draw_immediately() {
   let mut app = manager(3);
-  assert!(app.overlay.session_draw_due());
-  assert!(!app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
+  assert!(!app.overlay.picker_draw_due());
   tokio::time::advance(Duration::from_secs(1)).await;
-  assert!(app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
   press(&mut app, KeyCode::Char('/')).await;
-  assert!(app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
   app.event(Event::Paste("build".into())).await.unwrap();
-  assert!(app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
   mouse(&mut app, MouseEventKind::ScrollDown, 1).await;
-  assert!(app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
   app.event(Event::Resize(37, 8)).await.unwrap();
-  assert!(app.overlay.session_draw_due());
-  assert!(!app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
+  assert!(!app.overlay.picker_draw_due());
   let snapshot = Snapshot {
     sessions: app.sessions[1..].to_vec(),
     view: None,
   };
   app.adopt_snapshot(snapshot).await.unwrap();
-  assert!(app.overlay.session_draw_due());
-  assert!(!app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
+  assert!(!app.overlay.picker_draw_due());
   app.notice("Test notice".into());
-  assert!(app.overlay.session_draw_due());
+  assert!(app.overlay.picker_draw_due());
 }
 
 #[tokio::test]

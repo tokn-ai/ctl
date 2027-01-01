@@ -78,6 +78,11 @@ Ctrl+W to copy. Configure copying on release and what follows a copy in
 
 ## Find a pane
 
+In an attached TUI, press **Ctrl+B** then uppercase **P** to open the
+[pane switcher](../../apps/tui/README.md#pane-switcher). Press **/** to
+search by name, ID, folder or activity, or enter `#12` to find pane 12.
+Press **Enter** to switch or **Space** for details and docking.
+
 `ctmux list-panes [SESSION]` and `ctl pane list [SESSION]` list terminal
 IDs and connected and reconnecting attachment counts. Omit the session for
 every session on the selected host. With `--json` each row includes

@@ -139,8 +139,21 @@ impl App<'_> {
           .cloned()
       })
       .ok_or("No last pane available")?;
+    self.select_pane(target).await
+  }
+
+  /// Selection follows the terminal ID even if the shared layout was
+  /// rearranged while the daemon was confirming an unzoom.
+  pub(super) async fn select_pane(&mut self, target: String) -> Result<()> {
     if target != self.focused {
       self.unzoom().await?;
+    }
+    if !self
+      .view
+      .as_ref()
+      .is_some_and(|view| view.panes.iter().any(|p| p.terminal_id == target))
+    {
+      return Err("Selected pane is no longer available".into());
     }
     self.focus_pane(target);
     Ok(())
@@ -174,11 +187,7 @@ impl App<'_> {
       })
       .map(|pane| pane.terminal_id.clone())
       .ok_or_else(|| format!("Pane not found: {number}"))?;
-    if target != self.focused {
-      self.unzoom().await?;
-    }
-    self.focus_pane(target);
-    Ok(())
+    self.select_pane(target).await
   }
 
   pub(super) async fn display_panes(&mut self) -> Result<()> {
@@ -216,11 +225,7 @@ impl App<'_> {
         .iter()
         .find(|(_, number)| *number == (ch as usize - '0' as usize))
     {
-      let id = id.clone();
-      if id != self.focused {
-        self.unzoom().await?;
-      }
-      self.focus_pane(id);
+      self.select_pane(id.clone()).await?;
     }
     Ok(true)
   }

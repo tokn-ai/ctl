@@ -330,6 +330,144 @@ async fn pane_numbers_and_last_pane_preserve_frozen_copy_and_input_identity() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pane_switcher_filters_locally_and_only_changes_zoom_on_selection() -> Result<()> {
+  let mut daemon = TestDaemon::start().await?;
+  let (session, snapshot) = split_session(&daemon, "project").await?;
+  let first = &snapshot.panes[0].terminal_id;
+  let second = &snapshot.panes[1].terminal_id;
+  let mut tui = Tui::start(&daemon, &session, COLUMNS, ROWS).await?;
+  input(&mut tui, "first", "before-switch").await?;
+  prefix(&mut tui, b"z").await?;
+  tui
+    .wait_screen("zoom before choosing a hidden pane", |s| {
+      footer(s).contains("ZOOM")
+    })
+    .await?;
+  tui.send(b"\x02[gvll")?;
+  tui
+    .wait_screen("copy selection in the zoomed pane", |s| {
+      footer(s).contains("COPY") && s.cursor == (2, 0)
+    })
+    .await?;
+  prefix(&mut tui, b"P").await?;
+  tui
+    .wait_screen("pane switcher identifies the focused pane", |s| {
+      s.contains("Panes   project")
+        && s.contains("2 panes")
+        && s.contains("zoomed")
+        && s.contains(first)
+    })
+    .await?;
+  tui.send(b"/\x1b[200~#2\n\x1b[201~")?;
+  tui
+    .wait_screen(
+      "pasted search selects the hidden pane without opening it",
+      |s| s.cursor_visible && s.contains("Search:#2") && s.contains("1 of 2") && s.contains(second),
+    )
+    .await?;
+  assert_eq!(
+    view(&daemon, &session).await?.zoomed_terminal_id.as_ref(),
+    Some(first)
+  );
+  tui.send(b"\r")?;
+  tui
+    .wait_screen(
+      "selection clears shared zoom and focuses the matching terminal",
+      |s| {
+        footer(s).contains("pane 2")
+          && !footer(s).contains("ZOOM")
+          && !s.contains("Panes   project")
+      },
+    )
+    .await?;
+  assert!(view(&daemon, &session).await?.zoomed_terminal_id.is_none());
+  input(&mut tui, "second", "after-switch").await?;
+  prefix(&mut tui, b";").await?;
+  tui
+    .wait_screen("switching back restores the original copy selection", |s| {
+      footer(s).contains("COPY") && s.cursor == (2, 0)
+    })
+    .await?;
+  tui.send(b"y")?;
+  tui
+    .wait_screen("selection can still be copied", |s| {
+      footer(s).contains("Copied to ctmux buffer")
+    })
+    .await?;
+  tui.send(b"q")?;
+  input(&mut tui, "first", "back-again").await?;
+  assert!(!tui.screen().contains("first:#2"));
+  tui.send(b"\x02 browse panes\r")?;
+  tui
+    .wait_screen("Actions opens the same switcher", |s| {
+      s.contains("Panes   project") && s.contains(first) && s.contains("Space Actions")
+    })
+    .await?;
+  tui.send(b"\x1b")?;
+  tui
+    .wait_screen("escape returns to the current shell", |s| {
+      !s.contains("Panes   project")
+    })
+    .await?;
+  input(&mut tui, "first", "still-here").await?;
+  detach(&mut tui).await?;
+  drop(tui);
+  daemon.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pane_switcher_docks_the_selected_live_terminal_explicitly() -> Result<()> {
+  let mut daemon = TestDaemon::start().await?;
+  let (session, snapshot) = split_session(&daemon, "restore").await?;
+  let first = &snapshot.panes[0].terminal_id;
+  let mut tui = Tui::start(&daemon, &session, COLUMNS, ROWS).await?;
+  input(&mut tui, "first", "before-dock").await?;
+  command(&mut tui, "detach-pane").await?;
+  tui
+    .wait_screen("sibling remains after detaching the first pane", |s| {
+      s.contains("second:ready") && !s.contains("first:before-dock")
+    })
+    .await?;
+  command(&mut tui, "list-panes").await?;
+  tui
+    .wait_screen("command lists detached members", |s| {
+      s.contains("Panes   restore") && s.contains("detached")
+    })
+    .await?;
+  tui.send(b"/detached\r")?;
+  tui
+    .wait_screen(
+      "opening a detached row requires an explicit dock action",
+      |s| s.contains("Dock pane for everyone"),
+    )
+    .await?;
+  assert_eq!(
+    view(&daemon, &session).await?.layout.detached(),
+    std::slice::from_ref(first)
+  );
+  tui.send(b"\r")?;
+  tui
+    .wait_screen(
+      "docking restores the original shell and dismisses the list",
+      |s| {
+        s.contains("first:before-dock")
+          && !s.contains("Dock pane for everyone")
+          && !s.contains("Panes   restore")
+      },
+    )
+    .await?;
+  input(&mut tui, "first", "after-dock").await?;
+  let restored = view(&daemon, &session).await?;
+  assert_eq!(restored.layout.detached(), &[] as &[String]);
+  assert!(restored.panes.iter().any(|p| p.terminal_id == *first));
+  detach(&mut tui).await?;
+  drop(tui);
+  daemon.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn last_session_restores_its_focused_pane_and_survives_a_removed_target() -> Result<()> {
   let mut daemon = TestDaemon::start().await?;
   let (alpha, _) = split_session(&daemon, "nav-alpha").await?;

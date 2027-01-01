@@ -90,6 +90,30 @@ impl Details {
   }
 }
 
+fn report_activity(status: &ProgramStatus, record: &ProgramStatusRecord) -> (Activity, String) {
+  let label = match status.app_for(record).or(record.id.as_deref()) {
+    Some(app) => format!("{app} {}", record.label()),
+    None => record.label(),
+  };
+  (record.state.into(), label)
+}
+
+/// Use the same activity labels in an attached pane list as in the workspace.
+pub(crate) fn pane_details(shell: &ShellState) -> (String, char, String) {
+  if let Some(status) = shell.program_status.as_ref()
+    && let Some(record) = status.primary()
+  {
+    let (activity, label) = report_activity(status, record);
+    return (
+      shell.displayed_cwd().unwrap_or_default().into(),
+      activity.marker(),
+      label,
+    );
+  }
+  let details = Details::from_shell(shell);
+  (details.cwd, details.activity.marker(), details.label)
+}
+
 #[derive(Default)]
 pub(super) struct Session {
   pub name: String,
@@ -121,11 +145,7 @@ impl Session {
 
   pub fn activity(&self) -> (Activity, String) {
     if let Some((_, status, record)) = self.report() {
-      let label = match status.app_for(record).or(record.id.as_deref()) {
-        Some(app) => format!("{app} {}", record.label()),
-        None => record.label(),
-      };
-      (record.state.into(), label)
+      report_activity(status, record)
     } else {
       (self.details.activity, self.details.label.clone())
     }

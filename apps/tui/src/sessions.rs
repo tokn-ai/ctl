@@ -17,8 +17,8 @@ use tokio::time::Instant;
 mod picker;
 #[path = "sessions/view.rs"]
 mod view;
+pub(super) use super::picker::Picker;
 pub(super) use picker::Action;
-pub(super) use picker::Picker;
 pub(crate) use view::SessionDialog;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -69,22 +69,23 @@ pub(super) struct NameEntry {
 }
 
 impl Overlay {
-  fn session_picker(&mut self) -> Option<&mut Picker> {
+  fn picker(&mut self) -> Option<&mut Picker> {
     match self {
       Self::Sessions(picker) => Some(picker),
+      Self::PaneList(list) => Some(&mut list.picker),
       Self::SessionName(entry) => entry.picker.as_deref_mut(),
       _ => None,
     }
   }
 
-  pub(super) fn invalidate_sessions(&mut self) {
-    if let Some(picker) = self.session_picker() {
+  pub(super) fn invalidate_picker(&mut self) {
+    if let Some(picker) = self.picker() {
       picker.invalidate();
     }
   }
 
-  pub(super) fn session_draw_due(&mut self) -> bool {
-    self.session_picker().is_none_or(Picker::take_dirty)
+  pub(super) fn picker_draw_due(&mut self) -> bool {
+    self.picker().is_none_or(Picker::take_dirty)
   }
 }
 
@@ -271,7 +272,12 @@ impl App<'_> {
 
   pub(super) fn open_sessions(&mut self) {
     self.clear_action_notice();
-    let picker = Picker::new(self.sessions.get(self.session_index()));
+    let picker = Picker::new(
+      self
+        .sessions
+        .get(self.session_index())
+        .map(|session| session.session_id.as_str()),
+    );
     self.overlay = Overlay::Sessions(Box::new(picker));
   }
 
@@ -323,7 +329,7 @@ impl App<'_> {
     let Overlay::Sessions(picker) = &mut self.overlay else {
       return Ok(None);
     };
-    let action = picker.key(key, &self.sessions, self.size.1);
+    let action = picker.session_key(key, &self.sessions, self.size.1);
     self.session_action(action).await.map(Some)
   }
 
@@ -383,7 +389,7 @@ impl App<'_> {
     match result {
       Ok(()) if entry.target.is_some() => {
         if let Some(mut picker) = entry.picker {
-          picker.renamed(&self.sessions);
+          picker.retain_selection(&self.sessions);
           self.overlay = Overlay::Sessions(picker);
         }
       }

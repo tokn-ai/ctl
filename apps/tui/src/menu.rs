@@ -64,8 +64,12 @@ impl<T: Copy> Menu<T> {
   }
 
   pub fn details(&mut self, fields: Vec<(&'static str, String)>) {
+    self.add_details("View session details", fields);
+  }
+
+  pub fn add_details(&mut self, label: &'static str, fields: Vec<(&'static str, String)>) {
     self.details = fields;
-    self.push("View session details", String::new(), None, false);
+    self.push(label, String::new(), None, false);
   }
 
   fn detail_rows(&self, width: usize) -> Vec<String> {

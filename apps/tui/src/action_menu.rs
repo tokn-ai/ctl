@@ -117,6 +117,13 @@ impl App<'_> {
       };
       menu.add(zoom, key("z"), Terminal(Action::ToggleZoom));
     }
+    if self
+      .view
+      .as_ref()
+      .is_some_and(|view| !view.terminals.is_empty())
+    {
+      menu.add("Browse panes", key("P"), Terminal(Action::Panes));
+    }
     menu.add("Browse sessions", key("s"), Terminal(Action::Sessions));
     if !self.read_only {
       menu.add("New session", key("s n"), Choice::New);

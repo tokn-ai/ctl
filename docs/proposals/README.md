@@ -56,6 +56,7 @@ clarifications and links may update the existing document.
 | [0022](0022-terminal-sync-events.md) | Terminal synchronization events | Implemented |
 | [0023](0023-on-demand-scrollback.md) | Load older scrollback on demand | Implemented |
 | [0024](0024-bounded-history-review.md) | Find saved output outside the live terminal | Implemented |
+| [0025](0025-virtual-history-viewport.md) | Read saved terminal rows in a virtual viewport | Proposed |
 
 ## Current design and implementation history
 

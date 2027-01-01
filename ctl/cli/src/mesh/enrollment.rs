@@ -26,9 +26,9 @@ pub(crate) enum Command {
     /// Request file or - for stdin.
     #[arg(required_unless_present = "from")]
     file: Option<PathBuf>,
-    /// Review a pending request from this machine ID.
-    #[arg(long, conflicts_with = "file", value_name = "REQUESTER_ID")]
-    from: Option<Uuid>,
+    /// Review a pending request from this machine name or ID.
+    #[arg(long, conflicts_with = "file", value_name = "REQUESTER")]
+    from: Option<String>,
     #[arg(long, value_name = "SHA256:...")]
     fingerprint: Option<String>,
     /// Issue a short-lived OpenSSH user certificate on stdout instead of installing a key.
@@ -41,20 +41,23 @@ pub(crate) enum Command {
   /// Trust a group's SSH certificate issuer for this Unix account.
   TrustIssuer {
     group: String,
-    issuer: Uuid,
+    issuer: String,
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=168))]
     hours: Option<u16>,
   },
   /// Remove a group's SSH issuer from this Unix account.
-  UntrustIssuer { group: String, issuer: Uuid },
+  UntrustIssuer { group: String, issuer: String },
   /// Discard a pending request without contacting the destination.
-  Reject { machine: String, requester_id: Uuid },
+  Reject {
+    machine: String,
+    requester_id: String,
+  },
   /// Remove only the matching mesh-managed public key from this destination.
   Revoke {
     machine: String,
     #[arg(long)]
     group: Option<String>,
-    requester_id: Uuid,
+    requester_id: String,
     #[arg(long, value_name = "SHA256:...")]
     fingerprint: String,
   },
@@ -103,9 +106,7 @@ async fn approve(
     (Some(index), None) => state.pending[index].clone(),
     (None, Some(path)) => input(&path)?,
     _ => {
-      return Err(Error::Invalid(
-        "Supply a request file or --from REQUESTER_ID.",
-      ));
+      return Err(Error::Invalid("Supply a request file or --from REQUESTER."));
     }
   };
   let session = state.session(request.group())?;
@@ -163,11 +164,8 @@ async fn submit(
   group: Option<&str>,
   via: Option<&str>,
 ) -> Result<(), Error> {
-  let id = match Uuid::parse_str(machine) {
-    Ok(id) => id,
-    Err(_) => state.peer(machine)?.machine.machine_id,
-  };
   let session = state.session(group)?;
+  let id = state.machine_id(machine, session)?;
   let mut request = Request::create(state.local.clone(), id, public_key)?;
   if let Some(session) = session {
     request = request.signed(session.trust, session.view.name())?;
@@ -177,7 +175,7 @@ async fn submit(
     request.validate(id)?
   );
   if let Some(router) = via {
-    let peer = state.peer(router)?;
+    let peer = state.selected_peer(router, session)?;
     if let Some(session) = session {
       session
         .view
@@ -232,20 +230,35 @@ pub(super) async fn run(state: &State, command: Command) -> Result<(), Error> {
       certificate,
       hours,
     } => {
-      approve(state, &machine, file, from, fingerprint, certificate, hours).await?;
+      approve(
+        state,
+        &machine,
+        file,
+        from
+          .as_deref()
+          .map(|name| state.machine_id(name, None))
+          .transpose()?,
+        fingerprint,
+        certificate,
+        hours,
+      )
+      .await?;
     }
     Command::TrustIssuer {
       group,
       issuer,
       hours,
-    } => issuer_change(state, &group, issuer, Some(certificates::deadline(hours)))?,
-    Command::UntrustIssuer { group, issuer } => issuer_change(state, &group, issuer, None)?,
+    } => issuer_change(state, &group, &issuer, Some(certificates::deadline(hours)))?,
+    Command::UntrustIssuer { group, issuer } => issuer_change(state, &group, &issuer, None)?,
     Command::Reject {
       machine,
       requester_id,
     } => {
       let id = state.peer(&machine)?.machine.machine_id;
-      discard(state, pending(state, id, requester_id)?)?;
+      discard(
+        state,
+        pending(state, id, state.machine_id(&requester_id, None)?)?,
+      )?;
     }
     Command::Revoke {
       machine,
@@ -253,14 +266,14 @@ pub(super) async fn run(state: &State, command: Command) -> Result<(), Error> {
       fingerprint,
       group,
     } => {
-      let peer = state.peer(&machine)?;
+      let session = state.session(group.as_deref())?;
+      let peer = state.selected_peer(&machine, session)?;
       let id = peer.machine.machine_id;
       let change = Change::Revoke {
-        requester_id,
+        requester_id: state.machine_id(&requester_id, session)?,
         fingerprint,
       };
       change.validate(id)?;
-      let session = state.session(group.as_deref())?;
       if let Some(session) = session {
         session.require(Role::Approve)?;
         session.view.require(id, Role::Target)?;
@@ -287,10 +300,11 @@ pub(super) async fn run(state: &State, command: Command) -> Result<(), Error> {
 fn issuer_change(
   state: &State,
   group: &str,
-  issuer: Uuid,
+  issuer: &str,
   expires: Option<i64>,
 ) -> Result<(), Error> {
-  if super::keys::issuer(state, group, issuer, expires)? {
+  let id = state.trust()?.group(group)?.member_id(issuer)?;
+  if super::keys::issuer(state, group, id, expires)? {
     println!("Updated the SSH certificate issuer for this account.");
   } else {
     println!("SSH certificate issuer settings unchanged.");
@@ -299,7 +313,7 @@ fn issuer_change(
 }
 
 #[cfg(windows)]
-fn issuer_change(_: &State, _: &str, _: Uuid, _: Option<i64>) -> Result<(), Error> {
+fn issuer_change(_: &State, _: &str, _: &str, _: Option<i64>) -> Result<(), Error> {
   Err(Error::Invalid(
     "Mesh enrollment requires a Unix SSH destination.",
   ))

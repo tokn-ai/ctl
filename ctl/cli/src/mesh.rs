@@ -8,6 +8,8 @@ mod identity;
 mod keys;
 mod policy;
 mod routes;
+mod setup;
+mod status;
 mod store;
 mod transport;
 
@@ -24,11 +26,21 @@ use keys::Request;
 
 const VERSION: ProtocolVersion = ProtocolVersion::new(1, 0, 1);
 const MANAGED: ProtocolVersion = ProtocolVersion::new(1, 0, 2);
+const SETUP: ProtocolVersion = ProtocolVersion::new(1, 0, 3);
 pub(super) const CONTRACT: ProtocolContract =
-  ProtocolContract::new("ctl_mesh", 2, MANAGED, &[MANAGED, VERSION]);
+  ProtocolContract::new("ctl_mesh", 3, SETUP, &[SETUP, MANAGED, VERSION]);
 
 #[derive(Debug, clap::Subcommand)]
 pub(super) enum Command {
+  /// Create a signed group and save a private recovery key for offline storage.
+  ///
+  /// Without a group this retains the original owner-only setup, which replaces
+  /// unsigned pairings and pending requests. Installed SSH keys remain.
+  Create(setup::Create),
+  /// Enroll and pair a saved host using existing verified SSH access (owner only).
+  Add(setup::Add),
+  /// Show visible machines, group roles, SSH routes and delivery status.
+  Status(status::Options),
   /// Enable mesh for this profile and print its stable machine ID.
   Init { name: String },
   /// Disable mesh and discard pending requests. Keep the ID, routes and installed keys.
@@ -44,18 +56,20 @@ pub(super) enum Command {
   Pair {
     #[arg(value_name = "HOST")]
     saved_host: String,
-    /// Machine ID from the other machine's ctl mesh init.
+    /// Signed machine name or verified machine ID. Unsigned profiles require an ID.
     #[arg(long)]
-    expect: Uuid,
+    expect: String,
     #[arg(long)]
     group: Option<String>,
     /// Saved connection method name or ID. Defaults to the preferred method only.
     #[arg(long, value_name = "METHOD")]
     route: Vec<String>,
   },
-  /// Pull a group view or a legacy directory from a paired machine over SSH.
+  /// Pull from a paired machine or push updates to one or more paired members.
   Sync {
-    machine: String,
+    /// Omit with --push to send pending revisions to paired members of the group.
+    #[arg(required_unless_present = "push")]
+    machine: Option<String>,
     #[arg(long)]
     group: Option<String>,
     /// Send a scoped update instead. For legacy peers, exchange both directories.
@@ -67,7 +81,7 @@ pub(super) enum Command {
     #[arg(long, requires = "recipient")]
     group: Option<String>,
     #[arg(long = "for", requires = "group")]
-    recipient: Option<Uuid>,
+    recipient: Option<String>,
   },
   /// Import a signed update, or a legacy directory. Pin the mesh fingerprint on first join.
   ///
@@ -96,6 +110,8 @@ pub(super) enum Command {
   Enrollment(enrollment::Command),
   #[command(flatten)]
   Policy(policy::Command),
+  #[command(hide = true)]
+  Bootstrap(transport::Bootstrap),
   #[command(hide = true)]
   Peer(transport::Selection),
   #[command(hide = true)]
@@ -159,6 +175,8 @@ async fn pull(state: &State, expect: Uuid, binding: Binding, push: bool) -> Resu
 pub(super) async fn run(command: Command) -> Result<i32, Error> {
   match command {
     Command::Init { name } => println!("{}", store::init(name)?.local.machine_id),
+    Command::Create(args) => setup::create(args)?,
+    Command::Bootstrap(args) => transport::bootstrap(args).await?,
     Command::Peer(selection) => transport::serve(selection).await?,
     Command::Enter(selection) => return transport::enter(selection).await,
     command => return run_enabled(command, store::load()?).await,
@@ -169,13 +187,16 @@ pub(super) async fn run(command: Command) -> Result<i32, Error> {
 async fn pair(
   state: &State,
   saved_host: &str,
-  expect: Uuid,
+  expect: &str,
   group: Option<&str>,
   route: &[String],
 ) -> Result<(), Error> {
   let binding = Binding::saved(saved_host, route)?;
   if let Some(session) = state.session(group)? {
-    session.peer(expect)?;
+    let expect = state
+      .selected_peer(expect, Some(session))?
+      .machine
+      .machine_id;
     let mut next = state.clone();
     let peer = next
       .peers
@@ -191,36 +212,31 @@ async fn pair(
     store::save(Some(state), &next)?;
     list(&next);
   } else {
+    let expect = Uuid::parse_str(expect).map_err(|_| {
+      Error::Invalid("Unsigned pairing requires the verified machine ID from ctl mesh init.")
+    })?;
     pull(state, expect, binding, false).await?;
   }
   Ok(())
 }
 
 async fn sync(state: &State, machine: &str, push: bool, group: Option<&str>) -> Result<(), Error> {
-  let peer = state.peer(machine)?;
+  let session = state.session(group)?;
+  let peer = state.selected_peer(machine, session)?;
   let id = peer.machine.machine_id;
-  if let Some(session) = state.session(group)? {
-    session.peer(id)?;
+  if let Some(session) = session {
     let route = peer.binding()?.select(Some(session)).await?;
     if let Some(update) = route.sync(id, session, push).await? {
       let next = state.update(update, None)?;
       store::save(Some(state), &next)?;
       list(&next);
     } else {
-      let mut next = state.clone();
-      next
-        .trust
-        .as_mut()
-        .ok_or(Error::Unmanaged)?
-        .confirmed
-        .entry(session.view.name().to_owned())
-        .or_default()
-        .insert(id);
-      store::save(Some(state), &next)?;
+      confirm_delivery(state, session.view.name(), id)?;
       println!(
-        "Delivered {} revision {} to {id}.",
+        "Delivered {} revision {} to {}.",
         session.view.name(),
-        session.view.head.data.number
+        session.view.head.data.number,
+        peer.machine.name
       );
     }
   } else {
@@ -229,12 +245,86 @@ async fn sync(state: &State, machine: &str, push: bool, group: Option<&str>) -> 
   Ok(())
 }
 
-async fn route(state: &State, machine: &str, group: Option<&str>) -> Result<(), Error> {
-  let peer = state.peer(machine)?;
-  let session = state.session(group)?;
-  if let Some(session) = session {
-    session.peer(peer.machine.machine_id)?;
+fn confirm_delivery(state: &State, group: &str, id: Uuid) -> Result<State, Error> {
+  let mut next = state.clone();
+  next
+    .trust
+    .as_mut()
+    .ok_or(Error::Unmanaged)?
+    .confirmed
+    .entry(group.to_owned())
+    .or_default()
+    .insert(id);
+  store::save(Some(state), &next)?;
+  Ok(next)
+}
+
+async fn push_pending(state: &State, group: Option<&str>) -> Result<(), Error> {
+  let trust = state.trust()?;
+  let view = trust.select(group)?;
+  if !trust.owner() {
+    view.require(trust.local(), policy::Role::Replicate)?;
   }
+  let mut current = state.clone();
+  let mut failed = false;
+  let mut count = 0;
+  for member in &view.members {
+    let id = member.id();
+    if id == trust.local() || trust.is_confirmed(view.name(), id) {
+      continue;
+    }
+    let peer = state.peer(&id.to_string())?;
+    let Some(binding) = &peer.binding else {
+      eprintln!(
+        "{} is unpaired. Deliver its view manually.",
+        peer.machine.name
+      );
+      continue;
+    };
+    // Do not continue sending a superseded policy if another command edited it.
+    if store::load()? != current {
+      return Err(Error::Conflict);
+    }
+    let session = current
+      .session(Some(view.name()))?
+      .ok_or(Error::Unmanaged)?;
+    let result = async {
+      let route = binding.select(Some(session)).await?;
+      route.sync(id, session, true).await
+    }
+    .await;
+    match result {
+      Ok(None) => {
+        current = confirm_delivery(&current, view.name(), id)?;
+        println!(
+          "Delivered {} revision {} to {}.",
+          view.name(),
+          view.head.data.number,
+          peer.machine.name
+        );
+        count += 1;
+      }
+      Ok(Some(_)) => return Err(Error::Protocol),
+      Err(error) => {
+        eprintln!("{} remains unconfirmed. {error}", peer.machine.name);
+        failed = true;
+      }
+    }
+  }
+  if failed {
+    return Err(Error::Invalid(
+      "Some deliveries failed. Retry ctl mesh sync --push.",
+    ));
+  }
+  if count == 0 {
+    println!("No paired machines need this revision.");
+  }
+  Ok(())
+}
+
+async fn route(state: &State, machine: &str, group: Option<&str>) -> Result<(), Error> {
+  let session = state.session(group)?;
+  let peer = state.selected_peer(machine, session)?;
   let route = peer.binding()?.select(session).await?;
   println!(
     "{}",
@@ -246,10 +336,34 @@ async fn route(state: &State, machine: &str, group: Option<&str>) -> Result<(), 
   Ok(())
 }
 
+fn forget(state: &State, machine: &str) -> Result<(), Error> {
+  let mut next = state.clone();
+  let id = state.peer(machine)?.machine.machine_id;
+  if state.trust.is_some() {
+    for peer in &mut next.peers {
+      if peer.machine.machine_id == id {
+        peer.binding = None;
+      }
+    }
+  } else {
+    next.peers.retain(|peer| peer.machine.machine_id != id);
+  }
+  next
+    .pending
+    .retain(|request| request.target_id != id && request.requester.machine_id != id);
+  store::save(Some(state), &next)
+}
+
 async fn run_enabled(command: Command, state: State) -> Result<i32, Error> {
   let mut next = state.clone();
   match command {
-    Command::Init { .. } | Command::Peer(_) | Command::Enter(_) => unreachable!(),
+    Command::Init { .. }
+    | Command::Create(_)
+    | Command::Bootstrap(_)
+    | Command::Peer(_)
+    | Command::Enter(_) => unreachable!(),
+    Command::Add(args) => setup::add(&state, args).await?,
+    Command::Status(args) => status::show(state, args).await?,
     Command::Disable => {
       next.enabled = false;
       next.pending.clear();
@@ -272,24 +386,31 @@ async fn run_enabled(command: Command, state: State) -> Result<i32, Error> {
       group,
       route,
     } => {
-      pair(&state, &saved_host, expect, group.as_deref(), &route).await?;
+      pair(&state, &saved_host, &expect, group.as_deref(), &route).await?;
     }
     Command::Sync {
       machine,
       push,
       group,
     } => {
-      sync(&state, &machine, push, group.as_deref()).await?;
+      if let Some(machine) = machine {
+        sync(&state, &machine, push, group.as_deref()).await?;
+      } else if push {
+        push_pending(&state, group.as_deref()).await?;
+      } else {
+        return Err(Error::Invalid("Choose a mesh machine to sync."));
+      }
     }
     Command::Export { group, recipient } => match (group, recipient) {
-      (Some(group), Some(id)) => {
+      (Some(group), Some(name)) => {
+        let id = state.trust()?.group(&group)?.member_id(&name)?;
         let update = state.trust()?.export(&group, id)?;
         println!("{}", serde_json::to_string(&update)?);
       }
       (None, None) if state.trust.is_none() => json(&state.directory())?,
       _ => {
         return Err(Error::Invalid(
-          "Specify --group GROUP --for RECIPIENT_ID for a signed mesh.",
+          "Specify --group GROUP --for RECIPIENT for a signed mesh.",
         ));
       }
     },
@@ -302,26 +423,11 @@ async fn run_enabled(command: Command, state: State) -> Result<i32, Error> {
       store::save(Some(&state), &next)?;
       list(&next);
     }
-    Command::Forget { machine } => {
-      let id = state.peer(&machine)?.machine.machine_id;
-      if state.trust.is_some() {
-        for peer in &mut next.peers {
-          if peer.machine.machine_id == id {
-            peer.binding = None;
-          }
-        }
-      } else {
-        next.peers.retain(|peer| peer.machine.machine_id != id);
-      }
-      next
-        .pending
-        .retain(|request| request.target_id != id && request.requester.machine_id != id);
-      store::save(Some(&state), &next)?;
-    }
+    Command::Forget { machine } => forget(&state, &machine)?,
     Command::Route { machine, group } => route(&state, &machine, group.as_deref()).await?,
     Command::Ssh { machine, group } => {
-      let peer = state.peer(&machine)?;
       let session = state.session(group.as_deref())?;
+      let peer = state.selected_peer(&machine, session)?;
       if let Some(session) = session {
         session.require(policy::Role::Control)?;
         session
@@ -343,7 +449,9 @@ async fn run_enabled(command: Command, state: State) -> Result<i32, Error> {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
-  #[error("Mesh is disabled on this profile. Run ctl mesh init NAME to opt in.")]
+  #[error(
+    "Mesh is disabled on this profile. Start a signed mesh with ctl mesh create GROUP or use ctl mesh init NAME to enable an existing or unsigned profile."
+  )]
   Disabled,
   #[error("The local mesh files changed or are busy. Retry the operation.")]
   Conflict,

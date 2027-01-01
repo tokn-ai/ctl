@@ -13,6 +13,9 @@ mod ssh;
 #[path = "mesh/policy.rs"]
 mod policy;
 
+#[path = "mesh/setup.rs"]
+mod setup;
+
 struct Profile(PathBuf);
 
 impl Profile {

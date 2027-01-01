@@ -44,10 +44,11 @@ fn component_info_reports_the_consumed_contracts_without_initializing_the_accoun
     .iter()
     .find(|p| p.name == "ctl_mesh")
     .unwrap();
-  assert_eq!(mesh.build, 2);
-  assert_eq!(mesh.version.to_string(), "1.0.2");
+  assert_eq!(mesh.build, 3);
+  assert_eq!(mesh.version.to_string(), "1.0.3");
   assert!(mesh.supports("1.0.1".parse().unwrap()));
   assert!(mesh.supports("1.0.2".parse().unwrap()));
+  assert!(mesh.supports("1.0.3".parse().unwrap()));
   assert_eq!(info.build.version, env!("CARGO_PKG_VERSION"));
   let names: BTreeSet<_> = info
     .protocols

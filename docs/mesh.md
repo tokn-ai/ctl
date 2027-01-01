@@ -6,12 +6,14 @@ can try a LAN address, a Tailscale device, then an SSH gateway. A router
 that already has access can also install the laptop's **public** key after
 you review and approve it.
 
-This CLI experiment is off until you run `ctl mesh init` in a profile.
+This CLI experiment is opt-in. Use `ctl mesh init` to start an unsigned directory.
 It opens no listener and runs no background sync. Ordinary `ctl -H`,
 `ctl ssh`, the desktop, the keychain and VPN profiles keep their existing
 behavior.
 
 For controller-only and target-only devices, see [signed mesh groups](mesh-groups.md).
+With existing SSH access, `ctl mesh create home` and `ctl mesh add HOST`
+can set up both ends without an intermediate unsigned directory.
 That mode adds verified device identities, scoped sync, recovery and expiring
 SSH authorization. The rest of this page describes the original unsigned
 directory mode, which remains available until you create or join a signed mesh.

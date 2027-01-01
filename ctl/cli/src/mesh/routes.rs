@@ -1,6 +1,7 @@
 use ctl_client::hosts::{self, ConnectionTargetDto, HostCatalogDocument};
 use ctl_client::ssh_reachability::{self, SshReachabilityReason, SshReachabilityState};
 use ctl_client::tailscale;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{
@@ -13,7 +14,17 @@ pub(super) struct Route {
   pub host_name: String,
   pub method_id: String,
   pub method_name: String,
+  pub reachability: Option<SshReachabilityState>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+  Connect,
+  Probe,
+  Saved,
+}
+
+pub(super) type Discovery = OnceCell<Vec<tailscale::TailscaleDevice>>;
 
 impl Binding {
   pub fn saved(selector: &str, routes: &[String]) -> Result<Self, Error> {
@@ -45,13 +56,17 @@ impl Binding {
 
   pub async fn select(&self, session: Option<Session<'_>>) -> Result<Route, Error> {
     let catalog = hosts::load_catalog(&hosts::storage::path()?)?;
-    self.resolve(&catalog, session).await
+    self
+      .resolve(&catalog, session, Mode::Connect, &Discovery::new())
+      .await
   }
 
-  async fn resolve(
+  pub(super) async fn resolve(
     &self,
     catalog: &HostCatalogDocument,
     session: Option<Session<'_>>,
+    mode: Mode,
+    devices: &Discovery,
   ) -> Result<Route, Error> {
     let host = catalog
       .hosts
@@ -79,8 +94,8 @@ impl Binding {
       })
       .collect::<Result<Vec<_>, _>>()?;
 
-    let mut devices = None;
     let mut skipped = Vec::new();
+    let mut permitted = false;
     for method in methods {
       let mut resolved = hosts::resolve(catalog, &self.host_id, Some(&method.method_id))?;
       if let Some(session) = session
@@ -92,14 +107,15 @@ impl Binding {
         ));
         continue;
       }
-      if resolved.requires_tailscale() {
-        let devices = if let Some(devices) = &devices {
-          devices
-        } else {
-          let mut current = tailscale::discover_devices().await.devices;
-          current.retain(|device| device.online != Some(false));
-          devices.insert(current)
-        };
+      permitted = true;
+      if mode != Mode::Saved && resolved.requires_tailscale() {
+        let devices = devices
+          .get_or_init(|| async {
+            let mut current = tailscale::discover_devices().await.devices;
+            current.retain(|device| device.online != Some(false));
+            current
+          })
+          .await;
         if let Err(error) = resolved.resolve_tailscale(devices) {
           if error.code != "tailscale_unavailable" {
             return Err(error.into());
@@ -113,9 +129,16 @@ impl Binding {
       }
       // An inconclusive check (including an authenticated gateway) keeps
       // its place. Once SSH starts, no failure can trigger another login.
-      let check = ssh_reachability::probe_for_connection(&resolved.target.to_ssh_target()?).await;
-      if check.state == SshReachabilityState::Unavailable
-        || check.reason == Some(SshReachabilityReason::VpnDisconnected)
+      let check = match mode {
+        Mode::Saved => None,
+        Mode::Probe => Some(ssh_reachability::probe(&resolved.target.to_ssh_target()?).await),
+        Mode::Connect => {
+          Some(ssh_reachability::probe_for_connection(&resolved.target.to_ssh_target()?).await)
+        }
+      };
+      if let Some(check) = &check
+        && (check.state == SshReachabilityState::Unavailable
+          || check.reason == Some(SshReachabilityReason::VpnDisconnected))
       {
         skipped.push(format!(
           "{} ({})",
@@ -124,7 +147,7 @@ impl Binding {
         ));
         continue;
       }
-      if !skipped.is_empty() {
+      if mode == Mode::Connect && !skipped.is_empty() {
         eprintln!(
           "ctl mesh: skipped {}. Using {}.",
           skipped.join(", "),
@@ -136,7 +159,11 @@ impl Binding {
         host_name: host.name.clone(),
         method_id: method.method_id.clone(),
         method_name: method.name.clone(),
+        reachability: check.map(|result| result.state),
       });
+    }
+    if !permitted && mode != Mode::Connect {
+      return Err(Error::Permission);
     }
     Err(Error::Offline(skipped.join(", ")))
   }

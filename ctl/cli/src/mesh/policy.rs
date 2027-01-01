@@ -28,6 +28,13 @@ pub enum Role {
   Approve,
 }
 
+pub(super) fn role_names<'a>(roles: impl IntoIterator<Item = &'a Role>) -> Vec<String> {
+  roles
+    .into_iter()
+    .map(|r| format!("{r:?}").to_lowercase())
+    .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Member {
@@ -40,6 +47,15 @@ pub struct Member {
 }
 
 impl Member {
+  pub fn new(device: Device, roles: Vec<Role>, tags: Vec<String>) -> Self {
+    Self {
+      admission: Uuid::new_v4(),
+      device,
+      roles: roles.into_iter().collect(),
+      tags: tags.into_iter().collect(),
+    }
+  }
+
   pub fn id(&self) -> Uuid {
     self.device.machine.machine_id
   }
@@ -73,7 +89,7 @@ impl Member {
   }
 }
 
-fn label(value: &str) -> bool {
+pub(super) fn label(value: &str) -> bool {
   (1..=32).contains(&value.len())
     && value.as_bytes()[0].is_ascii_alphanumeric()
     && value
@@ -158,6 +174,32 @@ impl View {
 
   pub fn find(&self, id: Uuid) -> Option<&Member> {
     self.members.iter().find(|member| member.id() == id)
+  }
+
+  // IDs also address a removed member, for example when exporting a revocation.
+  pub fn member_id(&self, selector: &str) -> Result<Uuid, Error> {
+    self.resolve(selector, None)
+  }
+
+  fn resolve(&self, selector: &str, owner: Option<&Device>) -> Result<Uuid, Error> {
+    if let Ok(id) = Uuid::parse_str(selector) {
+      return Ok(id);
+    }
+    let mut matches = self
+      .members
+      .iter()
+      .map(|m| &m.device)
+      .chain(owner.filter(|d| self.find(d.machine.machine_id).is_none()))
+      .filter(|d| d.machine.name == selector);
+    let member = matches
+      .next()
+      .ok_or(Error::Invalid("No such group member."))?;
+    if matches.next().is_some() {
+      return Err(Error::Invalid(
+        "Ambiguous machine name. Use the machine ID.",
+      ));
+    }
+    Ok(member.machine.machine_id)
   }
 
   pub fn require(&self, id: Uuid, role: Role) -> Result<&Member, Error> {
@@ -294,7 +336,7 @@ pub struct Trust {
 }
 
 impl Trust {
-  fn create(device: Device, root: &SigningKey, epoch: u64) -> Result<Self, Error> {
+  pub(super) fn create(device: Device, root: &SigningKey, epoch: u64) -> Result<Self, Error> {
     let authority = Signed::new(
       root,
       "authority",
@@ -321,12 +363,27 @@ impl Trust {
     self.device.matches(&self.authority.data.owner)
   }
 
+  pub fn is_confirmed(&self, group: &str, id: Uuid) -> bool {
+    self
+      .confirmed
+      .get(group)
+      .is_some_and(|ids| ids.contains(&id))
+  }
+
   pub fn group(&self, name: &str) -> Result<&View, Error> {
     self
       .groups
       .iter()
       .find(|g| g.name() == name)
       .ok_or(Error::Invalid("Unknown mesh group."))
+  }
+
+  pub fn select(&self, group: Option<&str>) -> Result<&View, Error> {
+    match (group, self.groups.as_slice()) {
+      (Some(name), _) => self.group(name),
+      (None, [only]) => Ok(only),
+      _ => Err(Error::Invalid("Select a signed mesh group with --group.")),
+    }
   }
 
   pub fn device(&self, id: Uuid) -> Result<&Device, Error> {
@@ -396,6 +453,40 @@ impl Trust {
     })
   }
 
+  // Repeating an identical grant preserves its admission and all receipts.
+  pub(super) fn grant(
+    &mut self,
+    group: &str,
+    member: Member,
+    replace: bool,
+  ) -> Result<bool, Error> {
+    if !self.owner() {
+      return Err(Error::Permission);
+    }
+    member.validate()?;
+    let mut members = self
+      .group(group)
+      .map(|g| g.members.clone())
+      .unwrap_or_default();
+    if let Some(old) = members.iter().find(|m| m.id() == member.id()) {
+      if !old.device.matches(&member.device) {
+        return Err(Error::Identity);
+      }
+      if old.device == member.device && old.roles == member.roles && old.tags == member.tags {
+        return Ok(false);
+      }
+      if !replace {
+        return Err(Error::Invalid(
+          "This machine already belongs to the group with different settings. Use ctl mesh grant to change its signed name, roles or tags.",
+        ));
+      }
+    }
+    members.retain(|m| m.id() != member.id());
+    members.push(member);
+    self.revise(group.to_owned(), members)?;
+    Ok(true)
+  }
+
   fn revise(&mut self, group: String, members: Vec<Member>) -> Result<(), Error> {
     if !self.owner() {
       return Err(Error::Permission);
@@ -434,11 +525,7 @@ impl State {
         Ok(None)
       };
     };
-    let view = match (group, trust.groups.as_slice()) {
-      (Some(name), _) => trust.group(name)?,
-      (None, [only]) => only,
-      _ => return Err(Error::Invalid("Select a signed mesh group with --group.")),
-    };
+    let view = trust.select(group)?;
     if !trust.owner() && view.find(trust.local()).is_none() {
       return Err(Error::Permission);
     }
@@ -453,9 +540,34 @@ impl State {
     self.trust.as_ref().ok_or(Error::Unmanaged)
   }
 
+  pub fn machine_id(&self, selector: &str, session: Option<Session<'_>>) -> Result<Uuid, Error> {
+    if let Some(session) = session {
+      return session
+        .view
+        .resolve(selector, Some(&session.trust.authority.data.owner));
+    }
+    if let Ok(id) = Uuid::parse_str(selector) {
+      return Ok(id);
+    }
+    Ok(self.peer(selector)?.machine.machine_id)
+  }
+
+  pub fn selected_peer(
+    &self,
+    selector: &str,
+    session: Option<Session<'_>>,
+  ) -> Result<&Peer, Error> {
+    let Some(session) = session else {
+      return self.peer(selector);
+    };
+    let id = self.machine_id(selector, Some(session))?;
+    session.peer(id)?;
+    self.peer(&id.to_string())
+  }
+
   // Only retain a local route when the same device is still visible. Admission
   // never inherits bindings from unsigned directories or creates a saved host.
-  fn with_trust(&self, trust: Trust) -> Result<Self, Error> {
+  pub(super) fn with_trust(&self, trust: Trust) -> Result<Self, Error> {
     trust.check()?;
     let mut next = self.clone();
     let mut peers = BTreeMap::new();

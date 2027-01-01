@@ -3,11 +3,12 @@
 Installs the `ctl` command for local and remote terminal sessions, managed tasks,
 SSH, file copies, port forwards, and VPN connections.
 
-Run `ctl mesh --help` for an experimental
-[machine directory](https://github.com/tokn-ai/ctl/blob/main/docs/mesh.md),
-ordered SSH routes and optional
-[signed groups](https://github.com/tokn-ai/ctl/blob/main/docs/mesh-groups.md)
-with expiring keys and OpenSSH certificates.
+To try [signed mesh groups](https://github.com/tokn-ai/ctl/blob/main/docs/mesh-groups.md),
+run `ctl mesh create home`, then `ctl mesh add HOST` for a saved host with
+verified SSH access and a current remote `ctl`. Check `ctl mesh status` and
+connect with `ctl mesh ssh NAME`. The experimental
+[unsigned directory](https://github.com/tokn-ai/ctl/blob/main/docs/mesh.md)
+continues to use `ctl mesh init NAME`.
 
 ## Select a target
 

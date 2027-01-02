@@ -5,8 +5,11 @@ SSH, file copies, port forwards, and VPN connections.
 
 To try [signed mesh groups](https://github.com/tokn-ai/ctl/blob/main/docs/mesh-groups.md),
 run `ctl mesh create home`, then `ctl mesh add HOST` for a saved host with
-verified SSH access and a current remote `ctl`. Check `ctl mesh status` and
-connect with `ctl mesh ssh NAME`. The experimental
+verified SSH access and a current remote `ctl`. To enroll a controller before
+setting up SSH, run `ctl mesh invite --role control` on the owner and
+`ctl mesh join` on the controller. Enter the private invitation and verify
+both fingerprints. Check `ctl mesh status` and connect to a paired target
+with `ctl mesh ssh NAME`. The experimental
 [unsigned directory](https://github.com/tokn-ai/ctl/blob/main/docs/mesh.md)
 continues to use `ctl mesh init NAME`.
 

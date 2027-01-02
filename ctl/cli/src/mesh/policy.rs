@@ -112,7 +112,7 @@ impl Authority {
 }
 
 impl Signed<Authority> {
-  fn check(&self) -> Result<(), Error> {
+  pub(super) fn check(&self) -> Result<(), Error> {
     self.verify(&self.data.root, "authority")?;
     self.data.owner.validate()?;
     if self.data.epoch == 0 || self.data.root == self.data.owner.key {

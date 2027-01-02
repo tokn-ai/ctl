@@ -22,12 +22,15 @@ ctl-core = { workspace = true, features = ["background-job", "observability", "p
 base64.workspace = true
 clap.workspace = true
 cliclack = "0.5.7"
+crossterm.workspace = true
 ctl-client = { workspace = true, features = ["cli"] }
 ctl-proto.workspace = true
 ctl-ipc.workspace = true
 dirs.workspace = true
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 getrandom = "0.4.3"
+if-addrs = "0.14"
+qrcode = { version = "0.14.1", default-features = false }
 serde.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 ctmux-cli.workspace = true
@@ -40,9 +43,11 @@ ctl-task-client.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 sha2.workspace = true
+snow = { version = "0.10.0", default-features = false, features = ["use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
+spake2 = "0.4.0"
 ssh-key = { version = "0.7.1", default-features = false, features = ["std", "ed25519"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "net"] }
 url = "2.5.9"
 zeroize.workspace = true
 

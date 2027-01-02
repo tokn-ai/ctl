@@ -97,6 +97,28 @@ ordinary signed peer operations and shell tickets, and 1.0.1 (build 1) for
 unsigned profiles. Pushing pending revisions sends individual 1.0.2 updates.
 Product releases and all other named protocols are unchanged.
 
+`ctl_mesh` **1.0.4** (build 4) adds
+[one-time invitations](mesh-groups.md#invite-a-machine-without-ssh) between
+two `ctl` processes. The private invitation line contains `ctl-mesh/1.0.4/`,
+a socket address, a slash and a 12-digit code in three groups of four.
+`mesh join` opens TCP to the foreground `mesh invite` listener and writes
+`ctl_mesh/1.0.4/invite\n`. Subsequent packets use a two-byte big-endian
+length. The code authenticates SPAKE2 with the Ed25519 group, party A
+`ctl_mesh/1.0.4/join` and party B `ctl_mesh/1.0.4/invite`. Its result
+supplies the PSK to `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with the initial
+line as prologue. The handshake has empty payloads. Each encrypted transport
+packet carries one JSON message and fits in 65,535 bytes including its tag.
+
+The joiner sends its name. The owner signs an invitation covering the
+handshake hash, the enrollment challenge with version 1.0.4, the public
+authority, roles and tags. The device offer binds this signed invitation.
+The owner then sends a signed commit with a recipient-scoped update and the
+device acknowledges it after saving. Both ends must support 1.0.4 for this
+exchange. There is no downgrade. The CLI retains SSH bootstrap at 1.0.3
+(build 3), signed files, peer calls and shell tickets at 1.0.2 (build 2),
+and unsigned directory operations at 1.0.1 (build 1). Stored membership,
+product versions and other named protocols are unchanged.
+
 `ctream_sdk` starts at 1.0.1 (build 1) for local automation clients invoking
 the `ctream` executable. The SDK selects `do TARGET --protocol 1.0.1` and
 optionally `--window ID`. The CLI reads one JSON operation from stdin and

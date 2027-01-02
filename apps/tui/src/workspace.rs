@@ -18,6 +18,7 @@ use crate::{
   run_terminal, shutdown_signal,
   terminal::Terminal,
 };
+pub(crate) use model::pane_details;
 use std::{
   future::{Future, pending},
   path::PathBuf,

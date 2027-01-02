@@ -73,6 +73,8 @@ fn search_is_literal_for_single_keys_and_groups_actions_across_tabs() {
   for (query, expected, excluded) in [
     ("R", "Toggle resize control", "Redraw screen"),
     ("r", "Redraw screen", "Toggle resize control"),
+    ("P", "Browse and search panes", "Next / previous session"),
+    ("p", "Next / previous session", "Browse and search panes"),
     ("Ctrl+a R", "Toggle resize control", "Refresh host details"),
     ("session /", "Search by name or ID", "Select / open session"),
     ("Shift+PgUp", "Open history", "Split right"),

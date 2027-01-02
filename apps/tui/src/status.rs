@@ -30,10 +30,15 @@ impl App<'_> {
       "d Detach"
     };
     let writable = !self.read_only && self.panes.get(&self.focused).is_some_and(|p| p.connected);
+    let multiple = self
+      .view
+      .as_ref()
+      .is_some_and(|view| view.terminals.len() > 1 || !view.layout.detached().is_empty());
     for hint in [
       "Space Actions",
       back,
       "s Sessions",
+      if multiple { "P Panes" } else { "" },
       "? Help",
       if writable { "% Split" } else { "" },
       if writable { "z Zoom" } else { "" },

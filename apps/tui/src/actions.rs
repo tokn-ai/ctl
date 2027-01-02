@@ -25,6 +25,7 @@ pub enum Action {
   NextPane,
   LastPane,
   DisplayPanes,
+  Panes,
   ToggleZoom,
   CreateSession,
   NextSession,
@@ -109,6 +110,7 @@ pub fn resolve(key: KeyEvent) -> Option<Binding> {
     KeyCode::Char('o') => Action::NextPane,
     KeyCode::Char(';') => Action::LastPane,
     KeyCode::Char('q') => Action::DisplayPanes,
+    KeyCode::Char('P') => Action::Panes,
     KeyCode::Char('z') => Action::ToggleZoom,
     KeyCode::Char('c') => Action::CreateSession,
     KeyCode::Char('n') => Action::NextSession,
@@ -169,6 +171,7 @@ mod tests {
       (KeyCode::Char('o'), Action::NextPane),
       (KeyCode::Char(';'), Action::LastPane),
       (KeyCode::Char('q'), Action::DisplayPanes),
+      (KeyCode::Char('P'), Action::Panes),
       (KeyCode::Char('z'), Action::ToggleZoom),
       (KeyCode::Char('c'), Action::CreateSession),
       (KeyCode::Char('n'), Action::NextSession),
@@ -305,7 +308,7 @@ mod tests {
       KeyModifiers::META,
     ] {
       for ch in [
-        'd', 'x', 'c', '%', '"', '{', '}', '!', 'I', 'R', '?', ';', 'l', 'L', 'q',
+        'd', 'x', 'c', '%', '"', '{', '}', '!', 'I', 'R', '?', ';', 'l', 'L', 'q', 'P',
       ] {
         assert_eq!(
           resolve(key(KeyCode::Char(ch), modifiers)),
@@ -386,6 +389,9 @@ mod tests {
       ('l', KeyModifiers::SHIFT, Action::LastSession),
       ('L', KeyModifiers::SHIFT, Action::LastSession),
       ('q', KeyModifiers::NONE, Action::DisplayPanes),
+      ('P', KeyModifiers::NONE, Action::Panes),
+      ('p', KeyModifiers::SHIFT, Action::Panes),
+      ('P', KeyModifiers::SHIFT, Action::Panes),
     ] {
       for kind in [
         KeyEventKind::Press,

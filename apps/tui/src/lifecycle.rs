@@ -47,34 +47,6 @@ fn member(view: &ViewInfo, selector: &str) -> Result<String> {
 }
 
 impl App<'_> {
-  pub(super) fn pane_list(&self) -> Vec<String> {
-    let mut lines = vec!["Panes · dock-pane NUMBER restores a detached or floating pane".into()];
-    if let Some(view) = &self.view {
-      for (i, terminal) in view.terminals.iter().enumerate() {
-        let id = &terminal.terminal_id;
-        let kind = if view.layout.detached().contains(id) {
-          "detached"
-        } else if view
-          .layout
-          .floating()
-          .iter()
-          .any(|pane| &pane.terminal_id == id)
-        {
-          "floating"
-        } else {
-          "tiled"
-        };
-        let marker = if *id == self.focused { '*' } else { ' ' };
-        lines.push(format!(
-          "{marker}{}  {kind:<8}  {id}  {}",
-          i + 1,
-          terminal.name
-        ));
-      }
-    }
-    lines
-  }
-
   fn pane_guard(&self, view: &ViewInfo) -> PaneGuard {
     let attachment_token = self
       .panes
@@ -365,7 +337,14 @@ mod tests {
     assert_eq!(app.focused, "");
     assert_eq!(app.panes.len(), 0);
     assert!(app.frame().text_rows()[0].contains("dock-pane"));
-    assert!(app.pane_list()[1].contains(&original));
+    app.execute_command(prompt::parse("list-panes")?).await?;
+    let rows = app.frame().text_rows().join("\n");
+    assert!(rows.contains("detached") && rows.contains(&original));
+    app
+      .key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Esc,
+      ))
+      .await?;
     app.execute_command(prompt::parse("dock-pane 1")?).await?;
     assert_eq!(app.focused, original);
     app.execute_command(prompt::parse("close-pane")?).await?;

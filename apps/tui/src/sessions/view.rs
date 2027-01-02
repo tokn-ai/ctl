@@ -1,4 +1,5 @@
-use super::{App, NameEntry, NoticeKind, Overlay, Prompt, Target, age, picker::Page, short_id};
+use super::{App, NameEntry, NoticeKind, Overlay, Prompt, Target, age, short_id};
+use crate::app::picker::Page;
 use crate::render::{Frame, column, fit};
 use ctmux_proto::SessionInfo;
 use tokio::time::Instant;
@@ -63,7 +64,7 @@ impl Columns {
 
 fn title(
   host: &str,
-  page: &Page<'_>,
+  page: &Page<'_, SessionInfo>,
   total: usize,
   search: &Prompt,
   read_only: bool,
@@ -106,7 +107,7 @@ fn title(
   format!("{}  {status}", column(&label, left))
 }
 
-impl Page<'_> {
+impl Page<'_, SessionInfo> {
   fn hints(&self, width: usize, read_only: bool, attached: bool, filtered: bool) -> String {
     let back = if filtered {
       "Clear"

@@ -13,16 +13,14 @@ use std::time::Duration;
 
 use ctl_ipc::LocalPortForward;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, Interest};
+use tokio::io::{AsyncWriteExt as _, Interest};
 use tokio::net::unix::pipe;
 use tokio::net::{TcpStream, UnixStream};
 
-const HELLO: u32 = 1;
-const VERSION: u32 = 4;
+use crate::ssh_mux::{REQUEST_ID, hello, read_packet, words};
+
 const NEW_STDIO_FWD: u32 = 0x1000_0008;
 const SESSION_OPENED: u32 = 0x8000_0006;
-const REQUEST_ID: u32 = 0;
-const MAX_PACKET_BYTES: usize = 16 * 1024;
 
 pub(super) async fn relay(
   stream: TcpStream,
@@ -58,16 +56,7 @@ async fn open(
   stdin: pipe::Receiver,
   stdout: pipe::Sender,
 ) -> io::Result<()> {
-  control.write_all(&words(&[8, HELLO, VERSION])).await?;
-  if !read_packet(control)
-    .await?
-    .starts_with(&words(&[HELLO, VERSION]))
-  {
-    return Err(io::Error::new(
-      io::ErrorKind::InvalidData,
-      "unsupported SSH mux version",
-    ));
-  }
+  hello(control).await?;
   // Unlike SSH command arguments, the mux request encodes host and port
   // separately. Send raw IPv6 literals and an empty reserved field.
   let host = &forward.remote_host;
@@ -90,26 +79,6 @@ async fn open(
     ));
   }
   Ok(())
-}
-
-fn words(values: &[u32]) -> Vec<u8> {
-  values
-    .iter()
-    .flat_map(|value| value.to_be_bytes())
-    .collect()
-}
-
-async fn read_packet(control: &mut UnixStream) -> io::Result<Vec<u8>> {
-  let len = control.read_u32().await? as usize;
-  if !(8..=MAX_PACKET_BYTES).contains(&len) {
-    return Err(io::Error::new(
-      io::ErrorKind::InvalidData,
-      "invalid SSH mux packet length",
-    ));
-  }
-  let mut bytes = vec![0; len];
-  control.read_exact(&mut bytes).await?;
-  Ok(bytes)
 }
 
 // OpenSSH expects one byte and one descriptor in each sendmsg.
@@ -142,6 +111,7 @@ mod tests {
   use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
   use std::io::IoSliceMut;
   use std::os::fd::OwnedFd;
+  use tokio::io::AsyncReadExt as _;
 
   async fn receive_fd(control: &UnixStream) -> OwnedFd {
     control

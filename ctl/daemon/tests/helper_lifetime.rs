@@ -17,8 +17,8 @@ struct Fixture {
 
 impl Fixture {
   fn start(guard: &ctl_core::test_fixtures::ProcessGuard) -> Self {
-    let directory =
-      Path::new("/tmp").join(format!("ctld-helper-{}", uuid::Uuid::new_v4().simple()));
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let directory = std::env::temp_dir().join(format!("ctld-helper-{}", &id[..12]));
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     let executable = directory.join("ctld");
@@ -165,6 +165,16 @@ async fn deleted_helper_blocks_new_authentication_but_preserves_live_connections
       ServerMessage::MasterReady { control_path } if control_path == master
     ));
   }
+  // Retire the saved endpoint before stopping the fixture. Disconnect must
+  // leave the externally owned socket untouched even with a deleted helper.
+  assert!(matches!(
+    fixture
+      .request(ClientMessage::DisconnectMaster {
+        target: target(true)
+      })
+      .await,
+    ServerMessage::MasterDisconnected
+  ));
   assert_eq!(std::fs::metadata(&master).unwrap().ino(), master_identity);
   assert_eq!(
     std::fs::metadata(&fixture.socket).unwrap().ino(),

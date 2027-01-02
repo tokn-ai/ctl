@@ -6,12 +6,17 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::*;
 use crate::{ServerMessage, State};
 
+mod leases;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
   fn new() -> Self {
     // Keep synthetic Unix sockets below macOS's short sockaddr_un limit.
-    let root = PathBuf::from("/tmp").join(format!("ctld-leases-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!(
+      "cl-{}",
+      &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     Self(root)
   }
@@ -193,9 +198,21 @@ fn persistence_failure_retains_observed_endpoint_in_memory() {
 
 async fn mux_alive(listener: tokio::net::UnixListener) {
   let (mut stream, _) = listener.accept().await.unwrap();
+  answer_alive(&mut stream).await;
+}
+
+async fn answer_alive(stream: &mut tokio::net::UnixStream) {
+  read_hello(stream).await;
+  reply_after_hello(stream).await;
+}
+
+async fn read_hello(stream: &mut tokio::net::UnixStream) {
   assert_eq!(stream.read_u32().await.unwrap(), 8);
   assert_eq!(stream.read_u32().await.unwrap(), 1); // MUX_MSG_HELLO
   assert_eq!(stream.read_u32().await.unwrap(), 4); // protocol version
+}
+
+async fn reply_after_hello(stream: &mut tokio::net::UnixStream) {
   for value in [8, 1, 4] {
     stream.write_u32(value).await.unwrap();
   }

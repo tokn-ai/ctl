@@ -1,4 +1,4 @@
-//! The hello/terminate subset of OpenSSH's documented multiplexing protocol.
+//! The hello, alive-check and terminate subset of OpenSSH's multiplexing protocol.
 //! <https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.mux>
 
 use std::io::{self, Read as _, Write as _};
@@ -8,15 +8,15 @@ use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
+use tokio::io::AsyncWriteExt as _;
 
+use crate::ssh_mux::{self, HELLO, REQUEST_ID, VERSION, words};
 use crate::{MASTER_CHECK_TIMEOUT, MasterEndpoint, socket_identity};
 
-const HELLO: u32 = 0x0000_0001;
-const VERSION: u32 = 4;
+const ALIVE_CHECK: u32 = 0x1000_0004;
+const ALIVE: u32 = 0x8000_0005;
 const TERMINATE: u32 = 0x1000_0005;
 const OK: u32 = 0x8000_0001;
-const REQUEST_ID: u32 = 0;
-const MAX_PACKET_BYTES: usize = 16 * 1024;
 
 #[derive(Default)]
 pub(super) struct Control {
@@ -58,6 +58,32 @@ impl Control {
       && self.path == endpoint.control_path
       && self.identity.is_some()
       && socket_identity(&self.path) == self.identity
+  }
+
+  /// Check the same local client that will hold the lease. No SSH command,
+  /// configuration lookup or new SSH session is involved.
+  pub(super) async fn check_alive(&mut self) -> io::Result<()> {
+    let mut socket =
+      tokio::net::UnixStream::from_std(self.socket.take().ok_or_else(missing_socket)?)?;
+    if socket.peer_cred()?.uid() != rustix::process::getuid().as_raw() {
+      return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    ssh_mux::hello(&mut socket).await?;
+    socket
+      .write_all(&words(&[8, ALIVE_CHECK, REQUEST_ID]))
+      .await?;
+    let response = ssh_mux::read_packet(&mut socket).await?;
+    if response.len() != 12
+      || !response.starts_with(&words(&[ALIVE, REQUEST_ID]))
+      || response[8..] == [0; 4]
+    {
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid SSH mux alive response",
+      ));
+    }
+    self.socket = Some(socket.into_std()?);
+    Ok(())
   }
 
   fn pin_for_cleanup(&mut self) -> io::Result<()> {
@@ -113,12 +139,7 @@ pub(super) fn terminate(socket: &mut UnixStream) -> io::Result<()> {
   let deadline = Instant::now() + MASTER_CHECK_TIMEOUT;
   write_packet(socket, &[HELLO, VERSION], deadline)?;
   let hello = read_packet(socket, deadline)?;
-  if hello.len() < 8 || hello[..8] != words(&[HELLO, VERSION]) {
-    return Err(io::Error::new(
-      io::ErrorKind::InvalidData,
-      "unsupported SSH mux version",
-    ));
-  }
+  ssh_mux::check_hello(&hello)?;
   write_packet(socket, &[TERMINATE, REQUEST_ID], deadline)?;
   read_termination_response(socket, deadline)
 }
@@ -148,13 +169,6 @@ pub(super) fn read_termination_response(
     ));
   }
   Ok(())
-}
-
-fn words(values: &[u32]) -> Vec<u8> {
-  values
-    .iter()
-    .flat_map(|value| value.to_be_bytes())
-    .collect()
 }
 
 fn remaining(deadline: Instant) -> io::Result<Timespec> {
@@ -199,13 +213,7 @@ fn write_packet(socket: &mut UnixStream, values: &[u32], deadline: Instant) -> i
 fn read_packet(socket: &mut UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
   let mut length = [0_u8; 4];
   read_exact(socket, &mut length, deadline)?;
-  let length = u32::from_be_bytes(length) as usize;
-  if !(8..=MAX_PACKET_BYTES).contains(&length) {
-    return Err(io::Error::new(
-      io::ErrorKind::InvalidData,
-      "invalid SSH mux packet length",
-    ));
-  }
+  let length = ssh_mux::packet_length(u32::from_be_bytes(length))?;
   let mut packet = vec![0; length];
   read_exact(socket, &mut packet, deadline)?;
   Ok(packet)

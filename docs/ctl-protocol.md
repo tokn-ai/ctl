@@ -79,10 +79,13 @@ Connections established before this metadata support need one explicit Connect
 to register their endpoint. A committed private master has one local mux-client
 lease held by ctld, so it does not expire merely because its application channels
 are idle. The lease opens no remote shell and performs no credential access.
-Explicit Disconnect, endpoint replacement, and daemon shutdown release it. If
-ctld crashes, the operating system closes the descriptor and OpenSSH's existing
-five-minute `ControlPersist` timeout resumes once no clients remain. Network
-keepalives still bound broken transports. Sleep or locking revokes credential
+Explicit Disconnect and endpoint replacement release it and clear the private
+lease record. Shutdown or a crash closes the descriptor, allowing OpenSSH's
+five-minute `ControlPersist` timeout to resume once no clients remain. A new
+ctld on the same socket [reclaims private leases](connection-authorization-reuse.md#broker-restart)
+in the background when the recorded socket identity and local mux check agree.
+Recovery never starts a new SSH connection. Network keepalives still bound
+broken transports. Sleep or locking revokes credential
 approval without intentionally tearing down an established SSH connection.
 Configured shared masters retain their owner's OpenSSH lifetime and keepalive
 policy; passive status checks never acquire a lease.

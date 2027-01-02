@@ -278,7 +278,7 @@ async fn authorize_scope(
           .existing_endpoint(target)
           .ok()
           .flatten()
-          .unwrap_or_else(|| crate::MasterEndpoint::managed(target)),
+          .unwrap_or_else(|| state.managed_endpoint(target)),
       ),
     };
     let Ok(authorization) =

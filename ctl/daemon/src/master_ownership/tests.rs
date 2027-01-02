@@ -842,6 +842,23 @@ async fn a_native_lease_suspends_real_openssh_idle_expiry_until_released() {
       .await
       .unwrap()
   );
+  // The old broker is gone. Reclaim the same master while its one-second
+  // grace period is active, then leave only the replacement client attached.
+  let identity = crate::socket_identity(&server.endpoint.control_path).unwrap();
+  drop(lease);
+  let lease = super::PrivateMasterLease::reclaim(&server.endpoint)
+    .await
+    .unwrap();
+  tokio::time::sleep(Duration::from_secs(3)).await;
+  assert_eq!(
+    crate::socket_identity(&server.endpoint.control_path),
+    Some(identity)
+  );
+  assert!(
+    crate::control_master_is_ready(&configured_target(), &server.endpoint.control_path)
+      .await
+      .unwrap()
+  );
   drop(lease);
   tokio::time::timeout(Duration::from_secs(4), async {
     while server.endpoint.control_path.exists() {

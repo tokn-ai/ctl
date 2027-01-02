@@ -26,6 +26,16 @@ impl PrivateMasterLease {
     Ok(Self(control))
   }
 
+  pub(super) async fn reclaim(endpoint: &MasterEndpoint) -> io::Result<Self> {
+    tokio::time::timeout(crate::MASTER_CHECK_TIMEOUT, async {
+      let mut lease = Self::attach(endpoint).await?;
+      lease.0.check_alive().await?;
+      Ok(lease)
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH mux lease check timed out"))?
+  }
+
   pub(super) fn matches(&self, endpoint: &MasterEndpoint) -> bool {
     self.0.matches(endpoint)
   }

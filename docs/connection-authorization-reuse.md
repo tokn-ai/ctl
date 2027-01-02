@@ -41,21 +41,43 @@ session or a credential read. Repeated reuse retains one descriptor per target;
 socket pathname and device/inode identity determine whether the lease matches.
 Passive observation does not acquire ownership.
 
-Disconnect, endpoint replacement, and ordered shutdown release the lease.
-Ordered shutdown releases both private leases and shared anchors explicitly,
-even if a finishing task still holds a reference to daemon state. Process death
-also closes descriptors. The existing five-minute idle cleanup then resumes
-once no clients remain. Network keepalives and sleep/lock credential revocation
-retain their existing behavior. Configured shared masters keep their owner's
-lifetime policy. No wire contracts or protocol versions change.
+### Broker restart
+
+On Unix, a successful private connection also saves an owner-only lease record.
+The record binds a daemon socket and target digest to a control socket's device,
+inode and change time. It contains no target configuration or credentials.
+Endpoint discovery hints alone never grant ownership.
+
+Shutdown and process death close the local client. Once the last client
+leaves, OpenSSH starts its five-minute idle timer. A replacement ctld on the
+same daemon socket tries to reclaim each surviving lease in the background.
+It derives the private control path, verifies the socket identity, performs
+a bounded local OpenSSH mux hello and alive check, and verifies the identity
+again before retaining that client. This requires no new login, SSH config
+evaluation, credential read or remote command. If the master has expired or
+the path now belongs to a different socket, ctld discards the stale record.
+Connections made before lease persistence need one successful Connect with
+the updated broker to register for recovery.
+
+Disconnect and endpoint replacement forget the record. A concurrent Disconnect
+cancels recovery for that target. Configured shared masters retain their owner's
+lifetime policy. Network keepalives and sleep/lock credential revocation retain
+their existing behavior. Restart still releases shared anchors, VPN workers and
+forwarding listeners. No wire contracts or protocol versions change.
 
 An isolated OpenSSH 9.9p1 experiment used a three-second idle timeout and fresh
 loopback keys. The unheld master expired in about three seconds. A raw local
 mux client kept the same master alive for seven seconds without opening a remote
 session. Both closing the client and killing its owner restored expiry in about
-three seconds. A separate ignored regression exercises the actual Rust lease
-with an isolated `sshd`; ordinary ownership tests cover readiness, cancellation,
-replacement, repeated reuse, passive observation, disconnect, and shutdown.
+three seconds. A separate ignored regression checks a replacement lease against
+an isolated `sshd` with a one-second timeout. Ordinary ownership tests cover
+readiness, cancellation, replacement, repeated reuse, passive observation,
+disconnect, and shutdown.
+
+In a loopback comparison with the production `ControlPersist=300` setting,
+the master without a lease expired after 299 seconds. After a broker restart,
+the reclaimed master still answered at 315 seconds with its original process
+ID and socket inode. The server recorded a single login for each master.
 
 ## Controlled native reuse study
 

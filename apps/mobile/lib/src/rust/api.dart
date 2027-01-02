@@ -7,8 +7,13 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `exchange`, `session`
+// These functions are ignored because they are not marked as `pub`: `exchange`, `session`, `validate_host`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+Future<DeviceKey> deviceKey({
+  required List<int> point,
+  required FutureOr<Uint8List> Function(Uint8List) sign,
+}) => RustLib.instance.api.crateApiDeviceKey(point: point, sign: sign);
 
 Future<String> hostFingerprint({required String host, required int port}) =>
     RustLib.instance.api.crateApiHostFingerprint(host: host, port: port);
@@ -31,6 +36,19 @@ Future<Host> openHost({
   windows: windows,
 );
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DeviceKey>>
+abstract class DeviceKey implements RustOpaqueInterface {
+  Future<Host> openHost({
+    required String host,
+    required int port,
+    required String user,
+    required String fingerprint,
+    required bool windows,
+  });
+
+  Future<String> publicKey();
+}
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Host>>
 abstract class Host implements RustOpaqueInterface {
   Future<Viewer> attach({required Terminal terminal});
@@ -38,6 +56,10 @@ abstract class Host implements RustOpaqueInterface {
   Future<Session> create({required String name});
 
   Future<void> disconnect();
+
+  /// Return a device session only after a new, pinned SSH connection can
+  /// sign in with the key and list sessions on the same ctl-agent.
+  Future<(Host, List<Session>)> installDeviceKey({required DeviceKey key});
 
   Future<List<Session>> sessions();
 

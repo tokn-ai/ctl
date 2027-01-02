@@ -7,6 +7,12 @@ import Metal
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "CtlTerminal") else { return }
+    let messenger = registrar.messenger()
+    let keys = FlutterMethodChannel(
+      name: "ai.tokn.ctl/device-keys", binaryMessenger: messenger,
+      codec: FlutterStandardMethodCodec.sharedInstance(), taskQueue: messenger.makeBackgroundTaskQueue?()
+    )
+    keys.setMethodCallHandler(DeviceKeys.handle)
     let hosts = FlutterMethodChannel(name: "ai.tokn.ctl/hosts", binaryMessenger: registrar.messenger())
     hosts.setMethodCallHandler { call, result in
       switch call.method {

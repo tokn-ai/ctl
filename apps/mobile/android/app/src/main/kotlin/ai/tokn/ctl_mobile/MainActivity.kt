@@ -4,11 +4,13 @@ import android.view.Surface
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import io.flutter.view.TextureRegistry
 
 class MainActivity : FlutterActivity() {
   private val outputs = mutableMapOf<Int, Producer>()
   private var hosts: MethodChannel? = null
+  private var keys: MethodChannel? = null
   private var channel: MethodChannel? = null
 
   private external fun nativeSurface(id: Int, surface: Surface?): Boolean
@@ -16,6 +18,11 @@ class MainActivity : FlutterActivity() {
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     System.loadLibrary("ctl_mobile")
+    val messenger = flutterEngine.dartExecutor.binaryMessenger
+    keys = MethodChannel(
+      messenger, "ai.tokn.ctl/device-keys", StandardMethodCodec.INSTANCE,
+      messenger.makeBackgroundTaskQueue()
+    ).also { it.setMethodCallHandler(DeviceKeys()) }
     hosts = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai.tokn.ctl/hosts")
     val preferences = getSharedPreferences("ctl", MODE_PRIVATE)
     hosts!!.setMethodCallHandler { call, result ->
@@ -55,6 +62,8 @@ class MainActivity : FlutterActivity() {
   }
 
   override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+    keys?.setMethodCallHandler(null)
+    keys = null
     hosts?.setMethodCallHandler(null)
     hosts = null
     channel?.setMethodCallHandler(null)

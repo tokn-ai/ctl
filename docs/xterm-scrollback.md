@@ -98,6 +98,156 @@ The [native tests](../apps/desktop/src-tauri/src/state/history_find/tests.rs)
 and [renderer tests](../apps/desktop/src/features/terminal/terminalFind.test.ts)
 cover the split, replay, cancellation, selection and fallback behavior.
 
+## Continuous scrolling
+
+**Draw only the visible saved rows.** This gave us the shortest wait
+after Find and the lowest CPU cost for reading the entire log.
+[Proposal 0025](proposals/0025-virtual-history-viewport.md) describes how
+to keep verified rows available while a person reads. Both experimental
+readers live under
+[`scripts/scrollback`](../apps/desktop/scripts/scrollback/). The shipping
+desktop still uses the full-window handoff.
+
+We compared three readers on 1 January 2027 using the desktop at
+`63c9d107` and xterm.js 6.0.0. Each started with 256 recent rows and
+the same 80 × 24 screen.
+
+- **Full** installs all 10,000 saved rows through the desktop presenter,
+  then scrolls the live xterm. This gives a single-fill baseline for
+  long reads. Ordinary upward scrolling in the app can require several
+  progressively larger checkpoints.
+- **Pages** keeps two input-disabled xterms. It writes styled rows to
+  the spare terminal and swaps them as the viewport moves.
+- **Direct** keeps the same two pages of data, draws typed style runs
+  as text spans and moves the existing DOM rows when the view shifts
+  by less than a screen. Only the live xterm receives terminal output.
+
+### Results
+
+| Measurement | Full | Pages | Direct |
+| --- | ---: | ---: | ---: |
+| Find handoff, first view | 235 ms | 43 ms | 15 ms |
+| Find handoff and nearby reading, CPU | 470 ms | 190 ms | 80 ms |
+| Find handoff and nearby reading, peak RSS | 254 MiB | 228.8 MiB | 222.9 MiB |
+| Full pass, first view | 222 ms | 41 ms | 12 ms |
+| Full pass, elapsed | 6,771 ms | 6,593 ms | 6,543 ms |
+| Full pass, CPU | 3,630 ms | 4,340 ms | 2,170 ms |
+| Full pass, peak RSS | 266.3 MiB | 243.1 MiB | 210.8 MiB |
+| Full pass, p95 per move | 17 ms | 18 ms | 17 ms |
+| Dense pass, elapsed | 10,202 ms | 13,010 ms | 7,376 ms |
+| Dense pass, CPU | 10,580 ms | 14,460 ms | 7,400 ms |
+| Dense pass, peak RSS | 495.6 MiB | 288 MiB | 244.5 MiB |
+| Dense pass, p95 per move | 29 ms | 53 ms | 25 ms |
+| 480 one-line positions, CPU | 3,410 ms | 3,180 ms | 1,500 ms |
+| 12 distant jumps, CPU | 400 ms | 500 ms | 60 ms |
+| 160 moves with live output, CPU | 1,880 ms | 2,410 ms | 1,640 ms |
+| 1,218-row selection, copy time | 4 ms | 12 ms | 9 ms |
+
+CPU and RSS refer to the WebKit web process. The ordinary pass moves
+up 24 rows at a time from row 9,743 through row zero, checking 407
+positions. The dense pass uses the same text with 15 style runs per row.
+
+For the Find case, the desktop revealed `build 01266` in a 72-row
+result page. We closed Find, pressed Page Up and started the timer one
+line from its upper edge. The full reader continued through the app's
+Arrow Up handler and replacement checkpoint. The other readers took
+over at the same row using the fixture's retained snapshot. Both sent
+840 rows in two reads (163,802 bytes) over 13 positions. The full reader
+sent 10,000 rows (1,950,001 bytes). These are local JSON row arrays.
+The real desktop currently releases its native window when Find closes.
+
+On a full pass the two bounded readers both fetched 9,792 rows in 26
+reads. Each new page reused its intersection with the previous one.
+The two read-only xterms still parsed **11,592** rows in total.
+Direct rendering avoided that work. On the ordinary log, frame pacing
+kept overall elapsed time similar despite the lower CPU cost. On dense
+output, drawing only visible rows also shortened the total pass.
+It still took 25 ms at p95, above a 60 Hz frame budget.
+
+System load affected the timings. Across the three ordinary passes,
+WebKit CPU ranged from 2.88 to 5.29 s for Full and 1.79 to 3.20 s for
+Direct. Direct used less CPU in each paired run. Long copies were slower
+with paging because missing rows had to be retrieved.
+
+### When prefetch helps
+
+For moves of at most one screen, both prototypes start a neighboring
+read within three screens of an edge. Large jumps skip prefetch. With
+immediate local replies, Direct's p95 across all moves was 17 ms with
+or without prefetch.
+
+We repeated the full pass with a fixed **30 ms delay per reply**.
+This stress test simulates a busy local source. It does not measure
+network latency. For each trial we took the p95 of the 25 moves that
+crossed a page boundary.
+
+| Boundary p95 with injected delay | Prefetch off | Prefetch on |
+| --- | ---: | ---: |
+| Pages | 66 ms | 22 ms |
+| Direct | 38 ms | 17 ms |
+
+The number of reads stayed at 26 for each pass. Changes of direction
+can waste a speculative read. Keep just one in flight.
+
+### Fidelity and limitations
+
+The verification case compares the entire grid before selection, with
+selected CJK text and after 40 new lines arrive with `bridge` selected
+across a soft wrap. It also checks combining marks, non-BMP text,
+duplicate prompts, literal markup, colors and text attributes.
+A simulated selection from row 383 to row 1,600 copies the same 98,545
+UTF-8 bytes, including hard newlines and printed spaces. The bounded
+readers keep endpoints in snapshot coordinates and page in missing
+rows when copying. For each font size tested (8, 9, 13, 16, 19 and
+20 px), all three readers produced identical grid and copy digests.
+The stream case writes one new line per move and checks that the
+live terminal alone answers the cursor-position query.
+
+The experiment uses xterm's private Unicode service and generated CSS.
+It uses synthetic mouse events for the wrapped word and cell coordinates
+for the long selection. System clipboard access, native drag autoscroll,
+link gestures and accessibility still need testing in the application.
+The runner moves one step at a time against an immutable snapshot.
+Superseded reads, resizing, retention expiry and the return to live
+output still need integration tests.
+
+### Reproduce the comparison
+
+The [runner](../apps/desktop/scripts/benchmark-scrollback.mts) needs the
+desktop's installed pnpm dependencies, Node 24, Linux with an X11 display,
+`dbus-run-session` and Python 3 with PyGObject, GTK 3 and WebKit2 4.1
+introspection bindings. We used software rendering in WebKitGTK 2.52.3
+under WSL2. Run from the repository root.
+
+```sh
+REPEATS=3 pnpm --filter ctmux-app exec node scripts/benchmark-scrollback.mts
+PREFETCH=0 REPEATS=3 pnpm --filter ctmux-app exec node scripts/benchmark-scrollback.mts walk
+READ_DELAY_MS=30 REPEATS=3 pnpm --filter ctmux-app exec node scripts/benchmark-scrollback.mts walk
+PREFETCH=0 READ_DELAY_MS=30 REPEATS=3 pnpm --filter ctmux-app exec node scripts/benchmark-scrollback.mts walk
+TEXT_SIZE=16 pnpm --filter ctmux-app exec node scripts/benchmark-scrollback.mts verify
+```
+
+Each JSON line represents a fresh offscreen web process. The runner
+rotates reader order across repetitions. The tables use the median of
+three trials. First view includes the read, JSON decoding, installation
+and the animation frame with the requested first and last rows in the
+DOM. This measures readiness for paint. The p95 for subsequent moves
+excludes the first view. The CPU counter advances in 10 ms increments.
+We sampled resident memory every 25 ms, including runtime caches and
+memory awaiting collection. `growth_mib` is the peak above the warm
+baseline.
+
+The local [fixture](../apps/desktop/scripts/scrollback/webkit.py) prepares
+JSON rows outside WebKit. Timings include the test bridge. They exclude
+Tauri, the daemon, SSH and cache I/O. WebKit RSS excludes the Rust window.
+On this 64-bit Linux build, decoding the two 10,000-row arrays through
+`serde_json` and measuring them with [`decoded_rows_bytes`](../ctmux/client/src/history.rs)
+gave 2,320,000 bytes for the ordinary log and 5,200,000 for the dense
+one. Each row used 56 bytes plus 80 bytes of text. The decoder reserved
+four 24-byte style slots for one run and 16 slots for 15 runs. Both
+fixtures fit the 8 MiB native budget per window. The cache writer can
+share this allocation.
+
 ## Fill and refresh measurements
 
 We compared `906998d816` with the updated desktop on 31 December 2026.

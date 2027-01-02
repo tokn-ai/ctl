@@ -34,6 +34,8 @@ pub mod proxy_route;
 mod reconnect_approval;
 mod shared_forwarding;
 mod ssh_config_master;
+#[cfg(unix)]
+mod ssh_mux;
 mod ssh_startup;
 mod tailscale;
 mod target_lifecycle;
@@ -131,9 +133,14 @@ enum SharedMasterStartup {
 }
 
 impl MasterEndpoint {
+  #[cfg(test)]
   fn managed(target: &SshTarget) -> Self {
+    Self::private(control_path(target))
+  }
+
+  fn private(control_path: PathBuf) -> Self {
     Self {
-      control_path: control_path(target),
+      control_path,
       shared: false,
       startup: SharedMasterStartup::PrivateFallback,
     }
@@ -141,13 +148,13 @@ impl MasterEndpoint {
 
   /// A live reuse-only socket can disappear after config resolution. Retain
   /// the resolved creation policy instead of accidentally starting a new one.
-  fn after_missing_master(self, target: &SshTarget) -> Result<Self, RequestError> {
+  fn after_missing_master(self, state: &State, target: &SshTarget) -> Result<Self, RequestError> {
     if !self.shared {
       return Ok(self);
     }
     match self.startup {
       SharedMasterStartup::Create => Ok(self),
-      SharedMasterStartup::PrivateFallback => Ok(Self::managed(target)),
+      SharedMasterStartup::PrivateFallback => Ok(state.managed_endpoint(target)),
       SharedMasterStartup::ExternalOnly => Err(ssh_config_master::external_master_required()),
     }
   }
@@ -180,6 +187,19 @@ struct ConnectionLease {
 }
 
 impl State {
+  fn private_control_path(&self, target: &SshTarget) -> PathBuf {
+    match &self.socket_path {
+      Some(socket) => self
+        .endpoint_registry
+        .master_path(&target_key(target), socket),
+      None => control_path(target),
+    }
+  }
+
+  fn managed_endpoint(&self, target: &SshTarget) -> MasterEndpoint {
+    MasterEndpoint::private(self.private_control_path(target))
+  }
+
   #[cfg(unix)]
   async fn private_lease_for_reuse(
     &self,
@@ -209,23 +229,27 @@ impl State {
     lease: Option<master_ownership::PrivateMasterLease>,
   ) {
     if let Some(lease) = lease {
-      self
-        .private_masters
-        .lock()
-        .unwrap()
-        .insert(target_key(target), lease);
+      let key = target_key(target);
+      if let Some(socket) = &self.socket_path
+        && let Err(error) = self.endpoint_registry.save_lease(&key, socket, &lease)
+      {
+        // The authenticated connection is already committed. Keep it usable
+        // in this broker even if restart persistence is unavailable.
+        eprintln!("ctld: could not save private SSH lease: {error}");
+      }
+      self.private_masters.lock().unwrap().insert(key, lease);
     }
   }
 
   #[cfg(unix)]
-  fn release_private_master(&self, target: &SshTarget) {
-    self
-      .private_masters
-      .lock()
-      .unwrap()
-      .remove(&target_key(target));
+  fn release_private_master(&self, target: &SshTarget) -> Result<(), RequestError> {
+    let key = target_key(target);
+    self.private_masters.lock().unwrap().remove(&key);
+    self.endpoint_registry.forget_lease(&key)
   }
 
+  // A broker shutdown drops the local clients but leaves recovery records
+  // for a replacement. Disconnect and target replacement explicitly forget.
   fn release_master_leases(&self) {
     #[cfg(unix)]
     self.private_masters.lock().unwrap().clear();
@@ -234,7 +258,7 @@ impl State {
 
   fn endpoint(&self, target: &SshTarget) -> Option<MasterEndpoint> {
     if !target.uses_ssh_config_master() {
-      return Some(MasterEndpoint::managed(target));
+      return Some(self.managed_endpoint(target));
     }
     self
       .configured_connections
@@ -247,7 +271,9 @@ impl State {
   fn existing_endpoint(&self, target: &SshTarget) -> Result<Option<MasterEndpoint>, RequestError> {
     match self.endpoint(target) {
       Some(endpoint) => Ok(Some(endpoint)),
-      None => self.endpoint_registry.load(&control_path(target)),
+      None => self
+        .endpoint_registry
+        .load(&self.private_control_path(target)),
     }
   }
 
@@ -263,7 +289,7 @@ impl State {
       // the failure to Connect rather than silently promise restart recovery.
       self
         .endpoint_registry
-        .save(&control_path(target), endpoint)?;
+        .save(&self.private_control_path(target), endpoint)?;
     }
     Ok(())
   }
@@ -326,14 +352,11 @@ impl State {
   }
 
   fn target(&self, target: &SshTarget) -> Arc<TargetLifecycle> {
-    Arc::clone(
-      self
-        .targets
-        .lock()
-        .unwrap()
-        .entry(target_key(target))
-        .or_default(),
-    )
+    self.target_by_key(target_key(target))
+  }
+
+  fn target_by_key(&self, key: String) -> Arc<TargetLifecycle> {
+    Arc::clone(self.targets.lock().unwrap().entry(key).or_default())
   }
 }
 
@@ -527,6 +550,8 @@ async fn run_with_approvals(
   #[cfg(target_os = "macos")]
   let wake_recovery = wake_authorization::spawn(Arc::clone(&state));
   let mut connections = tokio::task::JoinSet::new();
+  #[cfg(unix)]
+  state.reclaim_private_masters(&mut connections);
   let mut restarting = None;
   #[cfg(target_os = "macos")]
   let approval_cleanup = {
@@ -1187,12 +1212,14 @@ async fn ensure_master_with_interaction_inner(
   attempt
     .run(async { state.forwards.lock().await.resume(&target) })
     .await?;
-  let mut endpoint = attempt.run(ssh_config_master::resolve(&target)).await??;
+  let mut endpoint = attempt
+    .run(ssh_config_master::resolve(&state, &target))
+    .await??;
   let mut reused = attempt
     .run(reuse_master_or_prepare(&state, &target, &endpoint))
     .await??;
   if !reused && endpoint.shared {
-    endpoint = endpoint.after_missing_master(&target)?;
+    endpoint = endpoint.after_missing_master(&state, &target)?;
     if !endpoint.shared {
       reused = attempt
         .run(reuse_master_or_prepare(&state, &target, &endpoint))
@@ -1705,9 +1732,13 @@ async fn reuse_master_or_prepare(
   let changed = previous
     .as_ref()
     .is_some_and(|last| last.control_path != *control_path || last.shared != endpoint.shared);
+  // A shared endpoint can be selected even if its old discovery hint has
+  // disappeared. A private lease must never outlive that change of ownership.
+  #[cfg(unix)]
+  if endpoint.shared || changed || !ready {
+    state.release_private_master(target)?;
+  }
   if changed || !ready {
-    #[cfg(unix)]
-    state.release_private_master(target);
     // TCP and UDP listeners are ctld-owned, even on a private master.
     // Release both before replacing the endpoint, even if it is dead.
     forwards
@@ -1719,7 +1750,7 @@ async fn reuse_master_or_prepare(
     if previous.is_some() {
       state
         .endpoint_registry
-        .remove(&crate::control_path(target))?;
+        .remove(&state.private_control_path(target))?;
       state
         .configured_connections
         .lock()
@@ -2123,7 +2154,7 @@ async fn disconnect_master_inner(
   // Releasing our local client allows finite OpenSSH idle cleanup even if a
   // later control command fails. Existing user channels remain unaffected.
   #[cfg(unix)]
-  state.release_private_master(target);
+  state.release_private_master(target)?;
   let mut forwards = state.forwards.lock().await;
   forwards
     .disconnect(&SshForwardControl { state }, target)
@@ -2136,7 +2167,9 @@ async fn disconnect_master_inner(
     // failed disconnect must not restore discovery.
     state.remember_endpoint(target, endpoint, None);
   }
-  state.endpoint_registry.remove(&control_path(target))?;
+  state
+    .endpoint_registry
+    .remove(&state.private_control_path(target))?;
   if let Some(endpoint) = endpoint
     && !endpoint.shared
   {
@@ -2709,6 +2742,10 @@ fn control_path(target: &SshTarget) -> PathBuf {
 }
 
 fn control_path_for_socket(target: &SshTarget, daemon_socket: &Path) -> PathBuf {
+  control_directory().join(control_name_for_key(&target_key(target), daemon_socket))
+}
+
+fn control_name_for_key(key: &str, daemon_socket: &Path) -> String {
   // OpenSSH adds a random suffix while binding a control socket. Keep the
   // entire path independent of potentially long runtime-directory paths.
   // Including the daemon endpoint prevents normal and development brokers
@@ -2716,13 +2753,13 @@ fn control_path_for_socket(target: &SshTarget, daemon_socket: &Path) -> PathBuf 
   let mut hasher = Sha256::new();
   hasher.update(daemon_socket.to_string_lossy().as_bytes());
   hasher.update([0]);
-  hasher.update(target_key(target).as_bytes());
+  hasher.update(key.as_bytes());
   let digest = hasher.finalize();
   let mut name = String::with_capacity(32);
   for byte in &digest[..16] {
     write!(name, "{byte:02x}").expect("writing to a String cannot fail");
   }
-  control_directory().join(name)
+  name
 }
 
 fn control_directory() -> PathBuf {

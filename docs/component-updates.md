@@ -494,8 +494,11 @@ status inspects that same selection without provisioning it. `ctl setup` never
 switches from a selected checkout or explicit override to an unrelated release.
 
 Restarting **ctmuxd ends all of its sessions and panes**, including other clients and
-interactive tasks. Restarting ctld interrupts its clients and VPN connections. Taskd
-refuses restart while tasks are active. Each local command addresses the CLI's selected
+interactive tasks. Restarting ctld interrupts its clients, forwards and VPN
+connections. On Unix, the replacement can [reclaim private SSH masters](connection-authorization-reuse.md#broker-restart)
+that still answer on the same socket. Masters established with older builds
+need one successful Connect with the updated broker to register for recovery.
+Taskd refuses restart while tasks are active. Each local command addresses the CLI's selected
 endpoint (`CTLD_SOCKET_PATH`, `CTMUX_RUNTIME_DIR`, or `CTL_TASKD_RUNTIME_DIR`), rather than
 every daemon process on the machine. Remote restart currently supports only ctmuxd;
 ctld and ctl-taskd are rejected before connecting.

@@ -57,9 +57,12 @@ pub(super) fn append_session_options(command: &mut Command) {
     .args(["-o", "StrictHostKeyChecking=ask"]);
 }
 
-pub(super) async fn resolve(target: &SshTarget) -> Result<MasterEndpoint, RequestError> {
+pub(super) async fn resolve(
+  state: &super::State,
+  target: &SshTarget,
+) -> Result<MasterEndpoint, RequestError> {
   if !target.uses_ssh_config_master() {
-    return Ok(MasterEndpoint::managed(target));
+    return Ok(state.managed_endpoint(target));
   }
   let policy = read_policy(config_command(target)).await?;
   if let Some(path) = policy.path {
@@ -83,7 +86,7 @@ pub(super) async fn resolve(target: &SshTarget) -> Result<MasterEndpoint, Reques
       });
     }
   }
-  Ok(MasterEndpoint::managed(target))
+  Ok(state.managed_endpoint(target))
 }
 
 pub(super) fn external_master_required() -> RequestError {

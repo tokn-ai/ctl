@@ -134,7 +134,9 @@ fn gateway_hostname_overrides_keep_the_alias_in_the_proxy_route() {
 #[tokio::test]
 async fn managed_methods_do_not_evaluate_ssh_configuration() {
   let managed = target(None);
-  let resolved = ssh_config_master::resolve(&managed).await.unwrap();
+  let resolved = ssh_config_master::resolve(&State::default(), &managed)
+    .await
+    .unwrap();
   assert!(!resolved.shared);
   assert_eq!(resolved.control_path, control_path(&managed));
 }
@@ -159,7 +161,9 @@ async fn vpn_routes_force_a_private_master_and_use_stable_profile_identity() {
   });
   assert!(validate_target(&routed).is_ok());
   assert!(!routed.uses_ssh_config_master());
-  let endpoint = ssh_config_master::resolve(&routed).await.unwrap();
+  let endpoint = ssh_config_master::resolve(&State::default(), &routed)
+    .await
+    .unwrap();
   assert!(!endpoint.shared);
   let command = master_command(&routed, &endpoint);
   let args: Vec<_> = command
@@ -203,7 +207,9 @@ async fn vpn_routes_force_a_private_master_and_use_stable_profile_identity() {
 async fn opting_out_uses_a_private_master_and_keeps_alias_matching() {
   let mut configured = target(Some("builder"));
   configured.use_ssh_config_master = Some(false);
-  let endpoint = ssh_config_master::resolve(&configured).await.unwrap();
+  let endpoint = ssh_config_master::resolve(&State::default(), &configured)
+    .await
+    .unwrap();
   assert!(!endpoint.shared);
   let command = master_command(&configured, &endpoint);
   let args: Vec<_> = command
@@ -505,16 +511,16 @@ fn disappearing_reuse_only_masters_do_not_authorize_shared_startup() {
     startup,
   };
   let fallback = endpoint(SharedMasterStartup::PrivateFallback)
-    .after_missing_master(&configured)
+    .after_missing_master(&State::default(), &configured)
     .unwrap();
   assert!(!fallback.shared);
   assert_eq!(fallback.control_path, control_path(&configured));
   assert!(matches!(
-    endpoint(SharedMasterStartup::ExternalOnly).after_missing_master(&configured),
+    endpoint(SharedMasterStartup::ExternalOnly).after_missing_master(&State::default(), &configured),
     Err(RequestError::SshConfig(message)) if message.contains("started outside ctmux")
   ));
   let creatable = endpoint(SharedMasterStartup::Create)
-    .after_missing_master(&configured)
+    .after_missing_master(&State::default(), &configured)
     .unwrap();
   assert!(creatable.shared);
   assert_eq!(creatable.control_path, path);

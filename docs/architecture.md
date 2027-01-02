@@ -493,6 +493,9 @@ OpenSSH control masters shared by the desktop and `ctl`. Ctld retains one local
 mux-client descriptor for each committed private master, keeping its transport
 alive while ctld owns the connection. Releasing that lease, including on daemon
 death, restores OpenSSH's five-minute idle cleanup once no clients remain.
+A replacement ctld on the same daemon socket [reclaims surviving private
+masters](connection-authorization-reuse.md#broker-restart) using owner-only
+records and a local mux check. Disconnect clears the recovery record.
 Configured shared masters retain their owner's lifetime policy. All logical
 service channels require the selected master
 with batch mode enabled, so they cannot race by independently prompting or

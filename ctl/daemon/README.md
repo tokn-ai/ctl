@@ -43,11 +43,13 @@ Windows OpenSSH does not support ControlMaster. Broker multiplexing and recovery
 watches retain an explicit unsupported error; Windows clients use direct SSH for
 interactive shells and remote commands. See [Windows support and CI](../../docs/windows-ci.md).
 
-On Unix, committed private SSH masters retain one local control-socket lease while
-ctld owns the connection, preventing idle expiry without a remote shell or
-credential read. Disconnect and shutdown release it; daemon death restores
-OpenSSH's five-minute idle cleanup once no clients remain. Configured shared
-masters keep their owner's lifetime policy. See the
+On Unix (including WSL), ctld keeps each committed private SSH master alive
+with one local control-socket lease. After a restart on the same daemon socket,
+ctld automatically reclaims the lease if the same master still answers.
+Recovery opens no remote shell and reads no credentials. With ctld down and no
+other clients, OpenSSH expires the master after five idle minutes. Disconnect
+forgets the lease. Configured shared masters keep their owner's lifetime policy.
+See the
 [lifetime and authorization investigation](../../docs/connection-authorization-reuse.md).
 
 Active `ctl` TUI shells register their exact SSH routes through the ctld 1.1.16

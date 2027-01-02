@@ -12,6 +12,9 @@ use sha2::{Digest as _, Sha256};
 use super::{MasterEndpoint, RequestError, SharedMasterStartup};
 
 #[cfg(unix)]
+mod leases;
+
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 
 const MAX_RECORD_BYTES: u64 = 16 * 1024;
@@ -47,6 +50,16 @@ impl Registry {
       directory: Some(directory),
       namespace: "fixture-owner".into(),
     }
+  }
+
+  pub(super) fn master_path(&self, key: &str, socket: &Path) -> PathBuf {
+    self
+      .directory
+      .as_ref()
+      .map_or_else(super::control_directory, |directory| {
+        directory.with_file_name("masters")
+      })
+      .join(super::control_name_for_key(key, socket))
   }
 
   pub(super) fn load(&self, private_path: &Path) -> Result<Option<MasterEndpoint>, RequestError> {
@@ -88,39 +101,9 @@ impl Registry {
     let Some(path) = self.path(private_path)? else {
       return Ok(None);
     };
-    if !check_directory(path.parent().ok_or_else(invalid_record)?)? {
+    let Some(record) = Self::read_record::<Record>(&path)? else {
       return Ok(None);
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(i32::from_ne_bytes(
-      (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-        .bits()
-        .to_ne_bytes(),
-    ));
-    let file = match options.open(&path) {
-      Ok(file) => file,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(error),
     };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
-      return Err(invalid_record());
-    }
-    #[cfg(unix)]
-    if metadata.uid() != rustix::process::getuid().as_raw()
-      || metadata.mode() & 0o077 != 0
-      || metadata.nlink() != 1
-    {
-      return Err(invalid_record());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_RECORD_BYTES {
-      return Err(invalid_record());
-    }
-    let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid_record())?;
     if record.version != 1
       || record.namespace != self.namespace
       || record.private_path != private_path
@@ -141,6 +124,44 @@ impl Registry {
     }))
   }
 
+  fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    if !check_directory(path.parent().ok_or_else(invalid_record)?)? {
+      return Ok(None);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(i32::from_ne_bytes(
+      (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+        .bits()
+        .to_ne_bytes(),
+    ));
+    let file = match options.open(path) {
+      Ok(file) => file,
+      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+      Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
+      return Err(invalid_record());
+    }
+    #[cfg(unix)]
+    if metadata.uid() != rustix::process::getuid().as_raw()
+      || metadata.mode() & 0o077 != 0
+      || metadata.nlink() != 1
+    {
+      return Err(invalid_record());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+      return Err(invalid_record());
+    }
+    serde_json::from_slice(&bytes)
+      .map(Some)
+      .map_err(|_| invalid_record())
+  }
+
   fn write(&self, private_path: &Path, endpoint: &MasterEndpoint) -> io::Result<()> {
     let Some(path) = self.path(private_path)? else {
       return Ok(());
@@ -157,7 +178,11 @@ impl Registry {
       control_path: endpoint.control_path.clone(),
       shared: endpoint.shared,
     };
-    let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+    Self::write_record(&path, &record)
+  }
+
+  fn write_record(path: &Path, record: &impl Serialize) -> io::Result<()> {
+    let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_RECORD_BYTES {
       return Err(invalid_record());
     }
@@ -171,7 +196,7 @@ impl Registry {
     let mut file = options.open(&temporary.0)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
-    fs::rename(&temporary.0, &path)?;
+    fs::rename(&temporary.0, path)?;
     File::open(directory)?.sync_all()
   }
 
@@ -179,11 +204,15 @@ impl Registry {
     let Some(path) = self.path(private_path)? else {
       return Ok(());
     };
+    Self::remove_path(&path)
+  }
+
+  fn remove_path(path: &Path) -> io::Result<()> {
     let directory = path.parent().ok_or_else(invalid_record)?;
     if !check_directory(directory)? {
       return Ok(());
     }
-    match fs::remove_file(&path) {
+    match fs::remove_file(path) {
       Ok(()) => File::open(directory)?.sync_all(),
       Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
       Err(error) => Err(error),

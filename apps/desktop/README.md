@@ -273,8 +273,10 @@ method in `hosts.json` when the host is saved or customized; older saved methods
 keep their defaults. Verification uses the selected mode, and an explicit
 connection applies it to remembered sessions. An existing configured master can be reused even
 with `ControlMaster no`. If no usable control path is configured, or sharing is
-disabled and no master is running, ctmux uses its private master with a five-minute
-idle lifetime and protocol keepalives that detect an unresponsive server after
+disabled and no master is running, ctmux uses its private master. On Unix,
+ctld keeps it alive and automatically reclaims it after a restart if the same
+master still answers. With ctld down and no other clients, the master expires
+after five idle minutes. Protocol keepalives detect an unresponsive server after
 roughly thirty seconds. Existing and configured shared masters keep their current
 policy. For
 `ControlMaster ask` or `autoask`, start the alias in a terminal first so its

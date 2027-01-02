@@ -182,8 +182,11 @@ The existing [ctld lifecycle](../ctl/daemon/src/lifecycle.rs) transfers a restar
 request to this destructive owner loop. Private master startup uses
 `ssh -f -M -N` and `ControlPersist=300`. A committed private master retains one
 local mux-client lease; this suspends idle expiry without opening a remote
-session. The lease must survive exec and retain the same socket identity;
-dropping it restores the finite orphan timeout. [Shared anchors](../ctl/daemon/src/ssh_config_master.rs)
+session. Ordinary restart drops this client and starts the finite orphan timer
+when no other clients remain. A replacement on the same daemon socket can
+[reclaim a surviving private master](connection-authorization-reuse.md#broker-restart).
+Live handoff still needs to preserve the original lease descriptor and socket
+identity across exec. [Shared anchors](../ctl/daemon/src/ssh_config_master.rs)
 hold a remote `cat` channel open. Closing an anchor changes lifetime policy even
 when other channels temporarily keep the master alive.
 

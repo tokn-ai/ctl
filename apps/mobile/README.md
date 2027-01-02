@@ -82,11 +82,27 @@ sign in another way and repeat setup.
 ## Build
 
 The [CI workflow](../../.github/workflows/ci.yml) runs **Android APK** on
-pull requests, pushes to `main` and manual runs. Download
-`ctl-mobile-debug.apk` from the run's **Artifacts** section within seven
-days. The APK includes ARM64 and x86-64 and uses the runner's debug signing
-key. A build from a different runner may require uninstalling the previous
-debug app first, which removes its saved connections.
+pull requests, pushes to `main` and manual runs. Download the APK from the
+run's **Artifacts** section within seven days. Both variants support ARM64
+and x86-64.
+
+- **ctl CI** (`ctl-mobile-debug.apk`) uses a persistent signing key. Install
+  newer builds over the existing app to retain saved hosts and device keys.
+  The CI workflow run number is the Android version code.
+- **ctl Preview** (`ctl-mobile-preview.apk`) is built for fork pull requests
+  and runs without the signing secret. It uses a temporary key and a separate
+  application ID. It may require reinstallation and cannot update **ctl CI**.
+
+Earlier builds used a different signing key on each runner. **ctl CI**
+installs alongside the old **ctl** app. Sign in and set up a new device
+key in **ctl CI** once. Check the new login before removing the old key
+from the host or uninstalling the old app.
+
+For maintainers, the Actions secret `CTL_ANDROID_CI_KEYSTORE` holds the
+base64-encoded bytes of a dedicated Android debug keystore with alias
+`androiddebugkey` and the standard debug password `android`. Only the signing
+step receives the keystore. Keep a private backup separate from release
+signing keys. Replacing the key breaks updates for installed CI builds.
 
 Use the workspace Rust toolchain (see [rust-toolchain.toml](../../rust-toolchain.toml)),
 Bun and Flutter with Dart 3.14. The Android build was exercised with Flutter

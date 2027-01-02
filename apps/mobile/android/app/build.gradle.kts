@@ -15,10 +15,26 @@ android {
 
   defaultConfig {
     applicationId = "ai.tokn.ctl_mobile"
+    manifestPlaceholders["appLabel"] = "ctl"
     minSdk = flutter.minSdkVersion
     targetSdk = flutter.targetSdkVersion
     versionCode = flutter.versionCode
     versionName = flutter.versionName
+  }
+
+  // Keep the updateable CI app separate from local builds, fork previews
+  // and the old APKs whose random signing keys no longer exist.
+  buildTypes.getByName("debug") {
+    when (providers.environmentVariable("CTL_ANDROID_CHANNEL").orNull) {
+      "ci" -> {
+        applicationIdSuffix = ".ci"
+        manifestPlaceholders["appLabel"] = "ctl CI"
+      }
+      "preview" -> {
+        applicationIdSuffix = ".preview"
+        manifestPlaceholders["appLabel"] = "ctl Preview"
+      }
+    }
   }
 }
 

@@ -287,6 +287,10 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/mobile/cargo
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      # Forks and jobs without a signing key get a separate app identity.
+      CTL_ANDROID_CHANNEL: >-
+        ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+            && secrets.CTL_ANDROID_CI_KEYSTORE != '' && 'ci' || 'preview' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -321,22 +325,56 @@ jobs:
           flutter analyze --no-pub
           flutter test --no-pub
 
-      - name: Build and verify the Android debug APK
+      - name: Build the Android debug APK
         run: |
-          flutter build apk --debug --no-pub --target-platform android-arm64,android-x64
+          flutter build apk --debug --no-pub --target-platform android-arm64,android-x64 \
+            --build-number="$GITHUB_RUN_NUMBER"
+
+      - name: Sign for in-place CI updates
+        if: env.CTL_ANDROID_CHANNEL == 'ci'
+        env:
+          KEYSTORE: ${{ secrets.CTL_ANDROID_CI_KEYSTORE }}
+        run: |
+          set -eu
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/ctl-debug.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          unset KEYSTORE
+          keytool -exportcert -keystore "$key" -alias androiddebugkey -storepass android \
+            -file "$RUNNER_TEMP/ctl-debug.der"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign \
+            --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
+            build/app/outputs/flutter-apk/app-debug.apk
+
+      - name: Verify APK identity, version and signatures
+        run: |
           apk=build/app/outputs/flutter-apk/app-debug.apk
           tools="$ANDROID_HOME/build-tools/37.0.0"
-          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signers.txt"
+          cat "$RUNNER_TEMP/signers.txt"
+          if [ "$CTL_ANDROID_CHANNEL" = ci ]; then
+            digest=$(sha256sum "$RUNNER_TEMP/ctl-debug.der" | cut -d' ' -f1)
+            grep -F "certificate SHA-256 digest: $digest" "$RUNNER_TEMP/signers.txt"
+          fi
           "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='ai.tokn.ctl_mobile.$CTL_ANDROID_CHANNEL' versionCode='$GITHUB_RUN_NUMBER'" "$RUNNER_TEMP/badging.txt"
           for abi in arm64-v8a x86_64; do
             unzip -tqq "$apk" "lib/$abi/libctl_mobile.so" "lib/$abi/libflutter.so"
           done
-          install -Dm644 "$apk" "$GITHUB_WORKSPACE/target/mobile/ctl-mobile-debug.apk"
+          name=ctl-mobile-debug.apk
+          if [ "$CTL_ANDROID_CHANNEL" = preview ]; then
+            echo "::notice::This preview uses a temporary signing key and cannot update ctl CI."
+            name=ctl-mobile-preview.apk
+          fi
+          install -Dm644 "$apk" "$GITHUB_WORKSPACE/target/mobile/$name"
+          echo "APK_NAME=$name" >> "$GITHUB_ENV"
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v7
         with:
-          path: target/mobile/ctl-mobile-debug.apk
+          path: target/mobile/${{ env.APK_NAME }}
           archive: false
           if-no-files-found: error
           retention-days: 7

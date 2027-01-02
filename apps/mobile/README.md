@@ -77,10 +77,24 @@ sign in another way and repeat setup.
 - Drag down above the live grid for history. Long-press a token or hold and
   drag to select a range, then tap **Copy**. Search works across soft wraps
   and requests older available rows. Choose **Live** to follow output again.
-- Backgrounding closes the visible attachment. Returning to the app or
-  reconnecting after a network interruption always starts in watch mode.
-  Input carries the connection epoch and the observed input lease revision.
-  Stale keystrokes cannot be replayed into the next turn.
+- Switching apps keeps the same viewer, zoom, history position and input lease
+  while the connection stays live. An input handoff still takes effect while
+  you are away. If the OS suspends the client long enough for the connection
+  to expire, or the network drops, reconnecting starts in **Watching**.
+  Input carries the connection epoch and lease revision to reject stale input.
+
+### Android background sessions
+
+Opening a terminal starts a foreground service so Android can keep sending
+heartbeats while you use other apps. Allow notifications to see **SSH terminal
+connected** and return to the terminal with a tap.
+
+For a session that needs to stay active with the screen off, choose **Terminal
+options → Acquire wake lock** or use the notification action. This keeps the
+CPU awake and uses extra battery. The display can still sleep. Choose **Release
+wake lock** in either place to turn it off. Closing the terminal or losing the
+connection stops the service and releases the lock. Android power management
+and network conditions can still interrupt a session.
 
 ## Build
 

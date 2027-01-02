@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'keyboard.dart';
 import 'ownership.dart';
@@ -18,8 +19,7 @@ class TerminalPage extends StatefulWidget {
   State<TerminalPage> createState() => _TerminalPageState();
 }
 
-class _TerminalPageState extends State<TerminalPage>
-    with WidgetsBindingObserver {
+class _TerminalPageState extends State<TerminalPage> {
   late List<native.Terminal> panes = [widget.session.root];
   late String current = widget.session.root.id;
   final focus = FocusNode();
@@ -31,18 +31,22 @@ class _TerminalPageState extends State<TerminalPage>
   String? notice;
   Timer? clearNotice;
   int generation = 0;
-  bool background = false;
   bool searching = false;
   double zoom = 1;
   double previousScale = 1;
   double swipe = 0;
   bool switching = false;
   final surfaceKey = GlobalKey();
+  int surfaceGeneration = 0;
+  static const service = MethodChannel('ai.tokn.ctl/terminal-service');
+  bool get supportsWakeLock => defaultTargetPlatform == TargetPlatform.android;
+  bool serviceOpen = false;
+  bool awake = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    if (supportsWakeLock) service.setMethodCallHandler(wakeChanged);
     attach(widget.session.root);
     refreshPanes();
   }
@@ -56,18 +60,8 @@ class _TerminalPageState extends State<TerminalPage>
     }
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
-    if (lifecycle == AppLifecycleState.paused && !background) {
-      background = true;
-      setState(detach);
-    } else if (lifecycle == AppLifecycleState.resumed && background) {
-      background = false;
-      attach(selected);
-      refreshPanes();
-    }
-  }
-
+  // The viewer owns the SSH attachment and input lease for this page. Native
+  // surfaces can disappear and return independently when switching apps.
   void detach() {
     generation++;
     focus.unfocus();
@@ -83,7 +77,10 @@ class _TerminalPageState extends State<TerminalPage>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    if (supportsWakeLock) {
+      service.setMethodCallHandler(null);
+      updateService(false);
+    }
     detach();
     query.dispose();
     focus.dispose();
@@ -101,6 +98,31 @@ class _TerminalPageState extends State<TerminalPage>
     });
   }
 
+  Future<void> wakeChanged(MethodCall call) async {
+    if (!mounted || !serviceOpen || call.method != 'changed') return;
+    setState(() => awake = call.arguments == true);
+    if (call.arguments == null) {
+      showNotice(
+        'Android could not keep the terminal active in the background',
+      );
+    }
+  }
+
+  void updateService(bool connected) {
+    if (!supportsWakeLock || connected == serviceOpen) return;
+    serviceOpen = connected;
+    if (!connected) awake = false;
+    unawaited(serviceCommand(connected ? 'open' : 'close'));
+  }
+
+  Future<void> serviceCommand(String command) async {
+    try {
+      await service.invokeMethod<void>(command);
+    } on PlatformException catch (error) {
+      if (mounted) showNotice(error.message ?? 'Terminal service unavailable');
+    }
+  }
+
   Future<void> attach(native.Terminal pane) async {
     setState(() {
       detach();
@@ -110,6 +132,15 @@ class _TerminalPageState extends State<TerminalPage>
       searching = false;
     });
     final attempt = generation;
+    void failed(Object error) {
+      if (!mounted || attempt != generation) return;
+      updateService(false);
+      setState(() {
+        detach();
+        failure = '$error';
+      });
+    }
+
     try {
       final handle = await widget.host.attach(terminal: pane);
       if (!mounted || attempt != generation) {
@@ -121,6 +152,7 @@ class _TerminalPageState extends State<TerminalPage>
       updates = handle.states().listen(
         (next) {
           if (!mounted || attempt != generation) return;
+          updateService(next.connected && !next.ended);
           final acquired = canWrite(next) && !canWrite(state);
           if (!canWrite(next) || next.reviewing) focus.unfocus();
           if (next.connected &&
@@ -140,14 +172,11 @@ class _TerminalPageState extends State<TerminalPage>
             });
           }
         },
-        onError: (Object error) {
-          if (mounted && attempt == generation) {
-            setState(() => failure = '$error');
-          }
-        },
+        onError: failed,
+        onDone: () => failed('Terminal connection closed'),
       );
     } catch (error) {
-      if (mounted && attempt == generation) setState(() => failure = '$error');
+      failed(error);
     }
   }
 
@@ -344,7 +373,7 @@ class _TerminalPageState extends State<TerminalPage>
         }
       },
       child: TerminalSurface(
-        key: ValueKey(handle),
+        key: ValueKey((handle, surfaceGeneration)),
         viewer: handle,
         name: widget.session.name,
       ),
@@ -433,6 +462,35 @@ class _TerminalPageState extends State<TerminalPage>
           onPressed: state == null ? null : toggleZoom,
           icon: Icon(zoom > 1 ? Icons.fit_screen : Icons.text_increase),
         ),
+        if (supportsWakeLock)
+          PopupMenuButton<bool>(
+            tooltip: 'Terminal options',
+            enabled: serviceOpen,
+            icon: Icon(
+              awake ? Icons.bedtime_off : Icons.more_vert,
+              color: awake ? mint : null,
+            ),
+            onSelected: (enabled) {
+              if (serviceOpen) serviceCommand(enabled ? 'acquire' : 'release');
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: !awake,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(awake ? Icons.bedtime : Icons.bedtime_off),
+                  title: Text(
+                    awake ? 'Release wake lock' : 'Acquire wake lock',
+                  ),
+                  subtitle: awake
+                      ? const Text('Let the CPU sleep again.')
+                      : const Text(
+                          'Keep the CPU awake with the screen off. Uses more battery.',
+                        ),
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }
@@ -450,13 +508,28 @@ class _TerminalPageState extends State<TerminalPage>
       copy: copy,
       toggleKeyboard: toggleKeyboard,
       notice: notice,
-      child: failure != null || state?.surfaceError != null
-          ? ErrorPanel(failure ?? state!.surfaceError!, () => attach(selected))
+      child: failure != null
+          ? ErrorPanel(failure!, () => attach(selected))
           : handle == null
           ? const Center(child: CircularProgressIndicator())
           : Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: surface(handle),
+              // Keep the native surface mounted so the OS can restore it.
+              // A manual retry recreates only the texture, preserving input.
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  surface(handle),
+                  if (state?.surfaceError case final String error)
+                    ColoredBox(
+                      color: canvas,
+                      child: ErrorPanel(
+                        error,
+                        () => setState(() => surfaceGeneration++),
+                      ),
+                    ),
+                ],
+              ),
             ),
     );
   }

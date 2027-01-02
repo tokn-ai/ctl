@@ -64,9 +64,12 @@ sign in another way and repeat setup.
   responds to that request. Continuing to type declines it. Once you allow a
   loan, **Reclaim** takes input back. The borrower's release or timeout also
   returns it. An ordinary keystroke never reclaims a loan.
-- Tap the terminal to toggle the keyboard. Ctrl and Alt on the shortcut row
-  apply to the next key. Swipe the row for Home, End and page keys. Use the
-  paste button to send clipboard text. Multiline pastes ask for confirmation.
+- Tap the terminal to toggle the keyboard. You can switch to a Chinese IME
+  such as Pinyin using the keyboard's language control. During composition,
+  the candidate stays local until you commit it. Autocorrect and personalized
+  keyboard learning are disabled. Ctrl and Alt on the shortcut row apply to
+  the next key. Swipe the row for Home, End and page keys. Use the paste button
+  to send clipboard text. Multiline pastes ask for confirmation.
 - Pinch to zoom and drag to pan. Double-tap or use the text-size button to
   toggle between larger text and fitting the columns. The local camera follows
   the cursor while typing. Keyboard changes, rotation and zoom leave the remote
@@ -74,19 +77,49 @@ sign in another way and repeat setup.
 - Drag down above the live grid for history. Long-press a token or hold and
   drag to select a range, then tap **Copy**. Search works across soft wraps
   and requests older available rows. Choose **Live** to follow output again.
-- Backgrounding closes the visible attachment. Returning to the app or
-  reconnecting after a network interruption always starts in watch mode.
-  Input carries the connection epoch and the observed input lease revision.
-  Stale keystrokes cannot be replayed into the next turn.
+- Switching apps keeps the same viewer, zoom, history position and input lease
+  while the connection stays live. An input handoff still takes effect while
+  you are away. If the OS suspends the client long enough for the connection
+  to expire, or the network drops, reconnecting starts in **Watching**.
+  Input carries the connection epoch and lease revision to reject stale input.
+
+### Android background sessions
+
+Opening a terminal starts a foreground service so Android can keep sending
+heartbeats while you use other apps. Allow notifications to see **SSH terminal
+connected** and return to the terminal with a tap.
+
+For a session that needs to stay active with the screen off, choose **Terminal
+options → Acquire wake lock** or use the notification action. This keeps the
+CPU awake and uses extra battery. The display can still sleep. Choose **Release
+wake lock** in either place to turn it off. Closing the terminal or losing the
+connection stops the service and releases the lock. Android power management
+and network conditions can still interrupt a session.
 
 ## Build
 
 The [CI workflow](../../.github/workflows/ci.yml) runs **Android APK** on
-pull requests, pushes to `main` and manual runs. Download
-`ctl-mobile-debug.apk` from the run's **Artifacts** section within seven
-days. The APK includes ARM64 and x86-64 and uses the runner's debug signing
-key. A build from a different runner may require uninstalling the previous
-debug app first, which removes its saved connections.
+pull requests, pushes to `main` and manual runs. Download the APK from the
+run's **Artifacts** section within seven days. Both variants support ARM64
+and x86-64.
+
+- **ctl CI** (`ctl-mobile-debug.apk`) uses a persistent signing key. Install
+  newer builds over the existing app to retain saved hosts and device keys.
+  The CI workflow run number is the Android version code.
+- **ctl Preview** (`ctl-mobile-preview.apk`) is built for fork pull requests
+  and runs without the signing secret. It uses a temporary key and a separate
+  application ID. It may require reinstallation and cannot update **ctl CI**.
+
+Earlier builds used a different signing key on each runner. **ctl CI**
+installs alongside the old **ctl** app. Sign in and set up a new device
+key in **ctl CI** once. Check the new login before removing the old key
+from the host or uninstalling the old app.
+
+For maintainers, the Actions secret `CTL_ANDROID_CI_KEYSTORE` holds the
+base64-encoded bytes of a dedicated Android debug keystore with alias
+`androiddebugkey` and the standard debug password `android`. Only the signing
+step receives the keystore. Keep a private backup separate from release
+signing keys. Replacing the key breaks updates for installed CI builds.
 
 Use the workspace Rust toolchain (see [rust-toolchain.toml](../../rust-toolchain.toml)),
 Bun and Flutter with Dart 3.14. The Android build was exercised with Flutter

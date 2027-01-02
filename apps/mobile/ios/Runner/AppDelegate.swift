@@ -46,6 +46,7 @@ private final class MetalView: UIView {
 private final class TerminalView: NSObject, FlutterPlatformView {
   private let content: MetalView
   private let id: UInt32
+  private weak var errorLabel: UILabel?
 
   init(frame: CGRect, id: UInt32) {
     self.id = id
@@ -53,6 +54,22 @@ private final class TerminalView: NSObject, FlutterPlatformView {
     super.init()
     content.backgroundColor = UIColor(red: 15/255, green: 18/255, blue: 24/255, alpha: 1)
     content.isUserInteractionEnabled = false
+    // Metal cannot submit work in the background. Keep the underlying SSH
+    // viewer alive while the layer is unbound.
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(pause), name: UIApplication.willResignActiveNotification, object: nil
+    )
+    center.addObserver(
+      self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil
+    )
+    if UIApplication.shared.applicationState == .active { resume() }
+  }
+
+  @objc private func pause() { _ = ctl_mobile_layer(id, nil) }
+
+  @objc private func resume() {
+    errorLabel?.removeFromSuperview()
     if !ctl_mobile_layer(id, Unmanaged.passUnretained(content.layer).toOpaque()) {
       let error = UILabel(frame: content.bounds)
       error.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -60,10 +77,14 @@ private final class TerminalView: NSObject, FlutterPlatformView {
       error.textAlignment = .center
       error.textColor = .white
       content.addSubview(error)
+      errorLabel = error
     }
   }
 
-  deinit { _ = ctl_mobile_layer(id, nil) }
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    _ = ctl_mobile_layer(id, nil)
+  }
 
   func view() -> UIView { content }
 }

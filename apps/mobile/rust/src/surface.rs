@@ -2,7 +2,6 @@
 //! worker before the platform releases it. Paused views retain one frame.
 #![cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 
-use crate::runtime::Command;
 use ctmux_renderer::{Display, Grid, Viewport, wgpu};
 use std::{
   collections::HashMap,
@@ -12,7 +11,7 @@ use std::{
   },
   thread::JoinHandle,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 pub struct Picture {
   pub view: Viewport,
@@ -38,12 +37,12 @@ impl Worker {
 pub struct Output {
   pub id: u32,
   frame: watch::Sender<Option<Arc<Picture>>>,
-  errors: mpsc::Sender<Command>,
+  errors: watch::Sender<Option<String>>,
   worker: Mutex<Option<Worker>>,
 }
 
 impl Output {
-  pub fn register(errors: mpsc::Sender<Command>) -> Arc<Self> {
+  pub fn register(errors: watch::Sender<Option<String>>) -> Arc<Self> {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let output = Arc::new(Self {
       id,
@@ -86,7 +85,10 @@ impl Output {
     if let Some(old) = worker.take() {
       old.finish();
     }
-    let (stop, quit) = watch::channel(());
+    // A render error belongs only to its surface. Joining the old worker
+    // first prevents it from overwriting the status of the new surface.
+    self.errors.send_if_modified(|error| error.take().is_some());
+    let (stop, mut quit) = watch::channel(());
     let frames = self.frame.subscribe();
     let errors = self.errors.clone();
     let thread = std::thread::Builder::new()
@@ -94,11 +96,13 @@ impl Output {
       .spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
           let (instance, surface) = create()?;
-          pollster::block_on(render(instance, surface, frames, quit))
+          pollster::block_on(render(instance, surface, frames, &mut quit))
         }))
         .unwrap_or_else(|_| Err("GPU rendering failed".into()));
-        if let Err(message) = result {
-          let _ = errors.try_send(Command::SurfaceError(message));
+        if let Err(message) = result
+          && !quit.has_changed().unwrap_or(true)
+        {
+          errors.send_replace(Some(message));
         }
       });
     if let Ok(thread) = thread {
@@ -121,7 +125,7 @@ async fn render(
   instance: wgpu::Instance,
   surface: wgpu::Surface<'static>,
   mut frames: watch::Receiver<Option<Arc<Picture>>>,
-  mut quit: watch::Receiver<()>,
+  quit: &mut watch::Receiver<()>,
 ) -> Result<(), String> {
   let mut display = None;
   let mut surface = Some(surface);
@@ -230,5 +234,35 @@ mod ios {
       return false;
     };
     output.bind(move || Ok((instance, surface)))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::{sync::mpsc, time::Duration};
+  use tokio::time::timeout;
+
+  #[tokio::test]
+  async fn replacing_a_failed_surface_discards_only_the_old_error() {
+    let (errors, mut status) = watch::channel(None);
+    let output = Output::register(errors);
+    let limit = Duration::from_secs(5);
+    assert!(output.bind(|| Err("lost".into())));
+    timeout(limit, status.changed()).await.unwrap().unwrap();
+    assert_eq!(status.borrow().as_deref(), Some("lost"));
+
+    // Hold the next worker at creation so we can inspect its initial state
+    // without needing a GPU on the test host.
+    let (release, wait) = mpsc::channel();
+    assert!(output.bind(move || {
+      let _ = wait.recv_timeout(limit);
+      Err("unavailable".into())
+    }));
+    assert!(status.borrow_and_update().is_none());
+    release.send(()).unwrap();
+    timeout(limit, status.changed()).await.unwrap().unwrap();
+    assert_eq!(status.borrow().as_deref(), Some("unavailable"));
+    output.unbind();
   }
 }

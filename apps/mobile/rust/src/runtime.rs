@@ -45,7 +45,6 @@ pub enum Command {
   Select(Touch, f32, f32),
   Find(String, bool),
   Copy(oneshot::Sender<String>),
-  SurfaceError(String),
 }
 
 pub struct Handle {
@@ -91,7 +90,8 @@ pub async fn open(transport: Arc<Ssh>, terminal: Terminal) -> Result<Handle> {
 fn start(transport: Arc<Ssh>, terminal: String, pane: Pane) -> Handle {
   let (tx, commands) = mpsc::channel(128);
   let (shutdown, stop) = watch::channel(false);
-  let output = Output::register(tx.clone());
+  let (errors, surface_error) = watch::channel(None);
+  let output = Output::register(errors);
   let id = output.id;
   let actor = Viewer {
     transport,
@@ -102,7 +102,7 @@ fn start(transport: Arc<Ssh>, terminal: String, pane: Pane) -> Handle {
     epoch: 1,
     copy: None,
     message: None,
-    surface_error: None,
+    surface_error,
   };
   let (states, state) = watch::channel(actor.state());
   tokio::spawn(actor.run(commands, stop, states));
@@ -186,7 +186,7 @@ struct Viewer {
   epoch: u32,
   copy: Option<CopyMode>,
   message: Option<String>,
-  surface_error: Option<String>,
+  surface_error: watch::Receiver<Option<String>>,
 }
 
 impl Viewer {
@@ -237,7 +237,7 @@ impl Viewer {
         .as_ref()
         .map(|copy| copy.history_status(0, copy.viewport_rows)),
       message: self.pane.ended.clone().or_else(|| self.message.clone()),
-      surface_error: self.surface_error.clone(),
+      surface_error: self.surface_error.borrow().clone(),
     }
   }
 
@@ -307,6 +307,7 @@ impl Viewer {
       }
       tokio::select! {
         _ = stop.changed() => break,
+        _ = self.surface_error.changed() => {}
         command = commands.recv() => {
           let Some(command) = command else { break; };
           if matches!(command, Command::Action(Action::Reconnect, ..)) && retry {
@@ -463,7 +464,6 @@ impl Viewer {
             .unwrap_or_default(),
         );
       }
-      Command::SurfaceError(error) => self.surface_error = Some(error),
     }
     Ok(())
   }

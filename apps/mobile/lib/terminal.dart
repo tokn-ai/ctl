@@ -580,6 +580,7 @@ class TerminalLayout extends StatelessWidget {
                   children: [
                     Expanded(
                       child: TerminalKeyboard(
+                        key: ValueKey((snapshot.epoch, snapshot.revision)),
                         send: send,
                         focus: focus,
                         compact: compact,

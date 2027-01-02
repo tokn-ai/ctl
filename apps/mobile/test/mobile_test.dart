@@ -249,6 +249,10 @@ void main() {
         ),
       );
       await tester.showKeyboard(find.byType(TextField));
+      final config = tester.testTextInput.setClientArgs!;
+      expect(config['enableSuggestions'], isTrue);
+      expect(config['autocorrect'], isFalse);
+      expect(config['enableIMEPersonalizedLearning'], isFalse);
       tester.testTextInput.updateEditingValue(
         const TextEditingValue(
           text: '\u200bzhong',
@@ -287,6 +291,56 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
       expect(sent.last, 'up');
+    },
+  );
+
+  testWidgets(
+    'Chinese IME commits each candidate once and can cancel preedit',
+    (tester) async {
+      final sent = <String>[];
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      await tester.pumpWidget(
+        CtlApp(
+          home: Scaffold(
+            body: TerminalKeyboard(
+              focus: focus,
+              send: (text, {key, paste = false}) => sent.add(key?.name ?? text),
+            ),
+          ),
+        ),
+      );
+      await tester.showKeyboard(find.byType(TextField));
+      Future<void> edit(String text, [int? start]) async {
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: '\u200b$text',
+            selection: TextSelection.collapsed(offset: text.length + 1),
+            composing: start == null
+                ? TextRange.empty
+                : TextRange(start: start + 1, end: text.length + 1),
+          ),
+        );
+        await tester.pump();
+      }
+
+      await edit('nihao', 0);
+      expect(sent, isEmpty);
+      await edit('你hao', 1);
+      await edit('你hao\'ma', 1);
+      expect(sent, ['你']);
+      await edit('你好吗？');
+      expect(sent, ['你', '好吗？']);
+      await edit('zhong', 0);
+      await edit('');
+      expect(find.text('zhong'), findsNothing);
+      await edit('ce', 0);
+      focus.unfocus();
+      await tester.pump();
+      expect(sent, ['你', '好吗？']);
+      await tester.showKeyboard(find.byType(TextField));
+      await edit('中文输入');
+      expect(sent.last, '中文输入');
     },
   );
 }

@@ -35,6 +35,7 @@ class _TerminalKeyboardState extends State<TerminalKeyboard> {
   bool ctrl = false;
   bool alt = false;
   String composing = '';
+  String committed = '';
 
   @override
   void initState() {
@@ -50,20 +51,35 @@ class _TerminalKeyboardState extends State<TerminalKeyboard> {
 
   void changed() {
     final value = field.value;
-    if (value == initial) return;
-    final text = value.text.startsWith(sentinel)
-        ? value.text.substring(1)
-        : value.text;
+    String content(String text) =>
+        text.startsWith(sentinel) ? text.substring(1) : text;
+    final text = content(value.text);
     if (value.isComposingRangeValid && !value.composing.isCollapsed) {
-      setState(() => composing = text);
+      // Some IMEs commit a candidate and start composing the next syllable
+      // in one edit. Leave the editing buffer intact until composition ends.
+      final prefix = content(value.composing.textBefore(value.text));
+      if (prefix.startsWith(committed) && prefix != committed) {
+        typed(prefix.substring(committed.length));
+        committed = prefix;
+      }
+      final pending = content(value.composing.textInside(value.text));
+      if (pending != composing) setState(() => composing = pending);
       return;
     }
+    final wasComposing = composing.isNotEmpty;
+    final remaining = text.startsWith(committed)
+        ? text.substring(committed.length)
+        : text;
+    committed = '';
+    if (wasComposing) setState(() => composing = '');
+    if (value == initial) return;
     field.value = initial;
-    if (composing.isNotEmpty) setState(() => composing = '');
-    if (value.text.isEmpty) {
+    // EditableText clears its composing range on blur. That is not a commit.
+    if (!widget.focus.hasFocus) return;
+    if (value.text.isEmpty && !wasComposing) {
       special(native.Key.backspace);
-    } else if (text.isNotEmpty) {
-      typed(text);
+    } else if (remaining.isNotEmpty) {
+      typed(remaining);
     }
   }
 
@@ -175,7 +191,8 @@ class _TerminalKeyboardState extends State<TerminalKeyboard> {
               focusNode: widget.focus,
               controller: field,
               autocorrect: false,
-              enableSuggestions: false,
+              // Android's NO_SUGGESTIONS disables Chinese IMEs on Gboard.
+              enableSuggestions: true,
               enableIMEPersonalizedLearning: false,
               enableInteractiveSelection: false,
               smartDashesType: SmartDashesType.disabled,
@@ -185,7 +202,9 @@ class _TerminalKeyboardState extends State<TerminalKeyboard> {
               style: const TextStyle(color: Colors.transparent, fontSize: 1),
               textInputAction: TextInputAction.send,
               onEditingComplete: () {},
-              onSubmitted: (_) => special(native.Key.enter),
+              onSubmitted: (_) {
+                if (composing.isEmpty) special(native.Key.enter);
+              },
             ),
           ),
         ),

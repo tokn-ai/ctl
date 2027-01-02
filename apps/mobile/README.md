@@ -64,9 +64,12 @@ sign in another way and repeat setup.
   responds to that request. Continuing to type declines it. Once you allow a
   loan, **Reclaim** takes input back. The borrower's release or timeout also
   returns it. An ordinary keystroke never reclaims a loan.
-- Tap the terminal to toggle the keyboard. Ctrl and Alt on the shortcut row
-  apply to the next key. Swipe the row for Home, End and page keys. Use the
-  paste button to send clipboard text. Multiline pastes ask for confirmation.
+- Tap the terminal to toggle the keyboard. You can switch to a Chinese IME
+  such as Pinyin using the keyboard's language control. During composition,
+  the candidate stays local until you commit it. Autocorrect and personalized
+  keyboard learning are disabled. Ctrl and Alt on the shortcut row apply to
+  the next key. Swipe the row for Home, End and page keys. Use the paste button
+  to send clipboard text. Multiline pastes ask for confirmation.
 - Pinch to zoom and drag to pan. Double-tap or use the text-size button to
   toggle between larger text and fitting the columns. The local camera follows
   the cursor while typing. Keyboard changes, rotation and zoom leave the remote
